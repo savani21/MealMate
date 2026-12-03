@@ -13,6 +13,7 @@ import {
   Activity,
   Flame,
   Star,
+  ShoppingBasket,
 } from "lucide-react";
 
 import { useLocation } from "wouter";
@@ -76,6 +77,7 @@ export default function UserSection() {
   const [loadingMeals, setLoadingMeals] = useState(true);
   const [nutritionData, setNutritionData] = useState(null);
   const [loadingNutrition, setLoadingNutrition] = useState(true);
+  const [pantrySnapshot, setPantrySnapshot] = useState(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 30000);
@@ -106,6 +108,41 @@ export default function UserSection() {
   }, [user]);
 
   const todayDateKey = getLocalDateKey(now);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPantrySnapshot(null);
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const loadPantry = async () => {
+      try {
+        const response = await fetch("/api/user/pantry", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) throw new Error("Unable to load pantry");
+        const data = await response.json();
+        if (!cancelled) setPantrySnapshot(Array.isArray(data.items) ? { token, items: data.items } : null);
+      } catch (error) {
+        if (!cancelled) setPantrySnapshot(null);
+        console.error("Dashboard pantry error:", error);
+      }
+    };
+    loadPantry();
+    window.addEventListener("focus", loadPantry);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", loadPantry);
+    };
+  }, [user, todayDateKey]);
+
+  const pantryIsEmpty = pantrySnapshot !== null &&
+    pantrySnapshot.token === localStorage.getItem("token") &&
+    !pantrySnapshot.items.some((item) => {
+      if (!item?.name || Number(item.quantity) <= 0 || !(Number(item.quantity) > 0)) return false;
+      if (!item.expiryDate) return true;
+      const expiry = new Date(item.expiryDate);
+      return Number.isFinite(expiry.getTime()) && expiry.toISOString().slice(0, 10) >= todayDateKey;
+    });
 
   useEffect(() => {
     let cancelled = false;
@@ -214,6 +251,23 @@ export default function UserSection() {
 
   return (
     <div className="space-y-8">
+      {pantryIsEmpty && (
+        <section className="rounded-2xl border border-green-100 bg-green-50 px-5 py-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-primary">
+              <ShoppingBasket className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-gray-900">Start with Your Pantry!</h2>
+              <p className="mt-1 text-sm text-gray-600">Add grocery items to your pantry first. They will automatically appear under Available Ingredients in the Meal Planner.</p>
+              <p className="mt-2 text-xs font-semibold text-primary">Add groceries → Manage pantry → Plan meals</p>
+            </div>
+          </div>
+          <button type="button" onClick={() => setLocation("/pantry")} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 transition">
+            Add Items to Pantry <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+      )}
       <section className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
         <div className="bg-green-50 border-b border-green-100 px-7 py-6 md:px-8 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
