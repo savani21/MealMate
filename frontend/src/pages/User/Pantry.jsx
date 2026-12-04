@@ -93,6 +93,7 @@ export default function Pantry() {
   const [items, setItems] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
   const [name, setName] = useState("");
+  const [ingredientSearch, setIngredientSearch] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [unit, setUnit] = useState("g");
   const [expiryDate, setExpiryDate] = useState("");
@@ -125,14 +126,9 @@ export default function Pantry() {
 
   useEffect(() => {
     load();
-    fetch(`${API_BASE}/recipes`)
-      .then(readJson)
-      .then((data) => {
-        const names = (data.recipes || []).flatMap((recipe) => recipe.ingredients || [])
-          .map((ingredient) => String(ingredient).replace(/^\\s*[\\d./-]+\\s*/, "").replace(/\\s*(g|kg|ml|l|cup|cups|tbsp|tsp|pieces?)\\b.*$/i, "").trim())
-          .filter(Boolean);
-        setSuggestions([...new Set(names)].sort((a, b) => a.localeCompare(b)));
-      }).catch(() => {});
+    fetch(`${API}/ingredients`, { headers: headers() })
+      .then(async response => { const data = await readJson(response); if (!response.ok) throw new Error(data.message); setSuggestions(data.items || []); })
+      .catch(() => setMessage("Ingredient list unavailable. Refresh to try again."));
   }, []);
 
   const expiredItems = useMemo(() => items.filter((item) => isPantryItemExpired(item.expiryDate)), [items]);
@@ -146,7 +142,8 @@ export default function Pantry() {
   const save = async (event) => {
     event.preventDefault();
     setMessage("");
-    const cleanName = name.trim();
+    const selected = suggestions.find(item => item._id === name);
+    const cleanName = selected?.normalizedName;
     const amount = Number(quantity);
     if (!cleanName || !Number.isFinite(amount) || amount <= 0 || !unit) {
       setMessage("Enter an ingredient, a quantity greater than zero, and a unit.");
@@ -156,7 +153,7 @@ export default function Pantry() {
     try {
       const response = await fetch(editing ? `${API}/${editing}` : API, {
         method: editing ? "PATCH" : "POST", headers: headers(),
-        body: JSON.stringify({ name: cleanName, quantity: amount, unit, expiryDate: expiryDate || null }),
+        body: JSON.stringify({ ingredientId: selected._id, quantity: amount, unit, expiryDate: expiryDate || null }),
       });
       const data = await readJson(response);
       if (!response.ok) throw new Error(data.message || "Could not save ingredient");
@@ -168,7 +165,7 @@ export default function Pantry() {
   };
 
   const startEdit = (item) => {
-    setEditing(item._id); setName(item.name); setQuantity(String(item.quantity)); setUnit(item.unit);
+    setEditing(item._id); setName(item.ingredientId || suggestions.find(entry => entry.normalizedName === item.name)?._id || ""); setIngredientSearch(""); setQuantity(String(item.quantity)); setUnit(item.unit);
     setExpiryDate(item.expiryDate ? new Date(item.expiryDate).toISOString().slice(0, 10) : "");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -209,7 +206,7 @@ export default function Pantry() {
         <form id="add-pantry-item" onSubmit={save} className="rounded-[24px] border border-[#e8ece2] bg-white p-5 shadow-sm sm:p-6">
           <div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[.15em] text-[#719077]">{editing ? "Edit your stock" : "Build your pantry"}</p><h2 className="mt-1 text-xl font-extrabold">{editing ? "Update ingredient" : "Add an ingredient"}</h2></div><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#edf6e8] text-[#39834b]"><ShoppingBasket className="h-5 w-5"/></span></div>
           <div className="space-y-3">
-            <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Ingredient name</label><input list="pantry-ingredient-suggestions" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Tomatoes, basmati rice..." className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm outline-none transition focus:border-[#72a66b] focus:ring-4 focus:ring-[#72a66b]/10" required/><datalist id="pantry-ingredient-suggestions">{suggestions.map((item) => <option key={item} value={item}/>)}</datalist></div>
+            <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Ingredient name</label><input value={ingredientSearch} onChange={e => setIngredientSearch(e.target.value)} placeholder="Search ingredient or alias" className="w-full rounded-xl border border-[#e3e9df] px-4 py-2 text-sm"/><select required value={name} onChange={e => setName(e.target.value)} className="mt-2 w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm"><option value="">Select ingredient</option>{suggestions.filter(item => item._id === name || [item.name, ...(item.aliases || [])].some(value => value.toLowerCase().includes(ingredientSearch.toLowerCase()))).map(item => <option key={item._id} value={item._id}>{item.name}</option>)}</select></div>
             <div className="grid grid-cols-2 gap-3"><div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Quantity</label><input type="number" min="0.01" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm outline-none focus:border-[#72a66b]" required/></div><div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Unit</label><select value={unit} onChange={(e) => setUnit(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-3 py-3 text-sm outline-none focus:border-[#72a66b]"><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option><option value="ml">Millilitres (ml)</option><option value="l">Litres (l)</option><option value="piece">Pieces</option><option value="cup">Cups</option><option value="tbsp">Tablespoons</option><option value="tsp">Teaspoons</option></select></div></div>
             <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Best before <span className="font-normal text-[#9aa49a]">(optional)</span></label><input type="date" min={new Date().toISOString().slice(0,10)} value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm outline-none focus:border-[#72a66b]"/></div>
           </div>
