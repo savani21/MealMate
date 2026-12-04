@@ -1,3 +1,4 @@
+const { formatOrderPlacedMessage } = require("../../utils/orderPlacedMessage");
 const Notification = require("../../models/user/Notification");
 const Order = require("../../models/user/Order");
 
@@ -19,7 +20,7 @@ exports.getMyNotifications = async (req, res) => {
             type: "order-placed",
             referenceId: String(order._id),
             title: "Your grocery order has been placed!",
-            message: `Order ${order.orderId} is confirmed. Your estimated delivery is ${new Date(order.deliveryTime).toLocaleString()}.`,
+            message: formatOrderPlacedMessage(order),
             expectedDeliveryAt: order.deliveryTime,
             read: false,
             createdAt: order.createdAt || new Date(),
