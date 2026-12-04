@@ -5,6 +5,7 @@ const router = express.Router();
 
 router.use(auth);
 router.get("/", listPantry);
+router.get("/ingredients", require("../../controllers/user/pantryController").getIngredientMaster);
 router.get("/compare/:recipeId", compareRecipeWithPantry);
 router.get("/expiry-recommendations", getExpiryBasedRecipeRecommendations);
 router.post("/consume/:recipeId", consumeRecipeIngredients);
