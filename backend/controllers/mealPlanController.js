@@ -183,28 +183,20 @@ Do not include markdown or explanations outside JSON.
       // with the deterministic local recipe templates.
       let aiErrorMessage = null;
       try {
-        // Generate each day/category independently. This keeps every response
-        // small enough for model output limits while preserving one combined
-        // response for the existing frontend.
+        // Generate all three meal categories together for each day.
+        // This preserves the existing response shape while reducing AI calls
+        // from 3 per day to 1 per day.
         const mealTypes = ["breakfast", "lunch", "dinner"];
         const dayCount = Number(duration);
-        const jobs = [];
-        for (let dayNumber = 1; dayNumber <= dayCount; dayNumber += 1) {
-          for (const type of mealTypes) jobs.push({ dayNumber, type });
-        }
-
-        // Run a bounded pool across all days instead of waiting for each day's
-        // three requests to finish before starting the next day.
-        const resultsByDay = Array.from({ length: dayCount }, () => ({}));
-        let nextJobIndex = 0;
-        const workerCount = Math.min(6, jobs.length);
+        const resultsByDay = new Array(dayCount);
+        let nextDayIndex = 0;
+        const workerCount = Math.min(6, dayCount);
         const workers = Array.from({ length: workerCount }, async () => {
-          while (nextJobIndex < jobs.length) {
-            const job = jobs[nextJobIndex++];
-            const { dayNumber, type } = job;
-            const categoryPrompt = `
+          while (nextDayIndex < dayCount) {
+            const dayNumber = ++nextDayIndex;
+            const dayPrompt = `
 You are MealMate, an expert Indian home-cooking meal planner.
-Generate ONLY 3 distinct ${type} recipe options for day ${dayNumber}.
+Generate a complete meal plan for day ${dayNumber} with breakfast, lunch and dinner.
 User goal: ${goal}
 Diet: ${diet}. Restriction: ${DIET_RULES[diet] || "Follow the selected diet exactly."}
 Planning mode: ${ingredientMode === "recommended" ? "Pantry + recommended ingredients" : "Selected pantry ingredients only"}.
@@ -212,50 +204,64 @@ Allowed ingredients (the complete permitted list): ${JSON.stringify(allowedPool)
 Rules:
 - Use ONLY ingredients from the permitted list. Do not add oil, salt, spices, garnish, water or any other unlisted ingredient.
 - Prefer practical, familiar Indian home-style recipes that can genuinely be made from the permitted ingredients.
-- Follow the diet restriction exactly.
-- Return exactly 3 meaningfully different recipes, each with a short description, prepTime, a servings integer (usually 1 or 2), and a complete ingredient list with explicit measurable quantities and a state field ("raw", "cooked", or "as_purchased"). Always distinguish dry/raw rice and dal from cooked rice and cooked dal. Do not use "as needed" or "to taste" for ingredients that contribute meaningful calories or macros. Use grams/ml where practical and cups/tbsp/tsp/pieces only when appropriate.
+- Follow the diet restriction exactly for all three meals.
+- Return up to 3 meaningfully different recipe options for EACH of breakfast, lunch and dinner.
+- Each recipe must include a short description, prepTime, a servings integer (usually 1 or 2), and a complete ingredient list with explicit measurable quantities and a state field ("raw", "cooked", or "as_purchased").
+- Always distinguish dry/raw rice and dal from cooked rice and cooked dal.
+- Do not use "as needed" or "to taste" for ingredients that contribute meaningful calories or macros.
+- Use grams/ml where practical and cups/tbsp/tsp/pieces only when appropriate.
 - Do not include a recipe name in its own ingredient list.
+- The first option in each category is the selected default for that meal.
+- Breakfast, lunch and dinner must have different recipe names.
 - Return valid JSON only, with this exact shape:
-{"options":[{"name":"recipe name","description":"short description","prepTime":"20 minutes","servings":2,"ingredients":[{"name":"ingredient from permitted list","quantity":"120 g","state":"raw"}]}]}
+{
+  "day": ${dayNumber},
+  "breakfast": "first breakfast recipe name",
+  "breakfastIngredients": [{"name":"ingredient","quantity":"quantity","state":"raw"}],
+  "breakfastOptions": [{"name":"recipe name","description":"short description","prepTime":"20 minutes","servings":2,"ingredients":[{"name":"ingredient from permitted list","quantity":"120 g","state":"raw"}]}],
+  "lunch": "first lunch recipe name",
+  "lunchIngredients": [{"name":"ingredient","quantity":"quantity","state":"raw"}],
+  "lunchOptions": [{"name":"recipe name","description":"short description","prepTime":"30 minutes","servings":2,"ingredients":[{"name":"ingredient from permitted list","quantity":"120 g","state":"raw"}]}],
+  "dinner": "first dinner recipe name",
+  "dinnerIngredients": [{"name":"ingredient","quantity":"quantity","state":"raw"}],
+  "dinnerOptions": [{"name":"recipe name","description":"short description","prepTime":"30 minutes","servings":2,"ingredients":[{"name":"ingredient from permitted list","quantity":"120 g","state":"raw"}]}]
+}
 `;
-            let result;
+            let generatedDay;
             let lastError;
-            // Retry only the failed category once.
+            // Retry only this day's request once if the provider fails or omits a meal.
             for (let attempt = 1; attempt <= 2; attempt += 1) {
               try {
-                result = await generateWithOpenRouter(categoryPrompt, 1, 12000);
-                const candidateOptions = Array.isArray(result?.options)
-                  ? result.options
-                  : Array.isArray(result?.[type + "Options"])
-                    ? result[type + "Options"]
+                const result = await generateWithOpenRouter(dayPrompt, 1, 12000);
+                const candidateDay = Array.isArray(result?.days)
+                  ? result.days.find((item) => Number(item?.day) === dayNumber) || result.days[0]
+                  : result;
+                const normalizedDay = { day: dayNumber };
+                for (const type of mealTypes) {
+                  const options = Array.isArray(candidateDay?.[type + "Options"])
+                    ? candidateDay[type + "Options"].filter((option) => option?.name && Array.isArray(option.ingredients)).slice(0, 3)
                     : [];
-                if (candidateOptions.length) {
-                  resultsByDay[dayNumber - 1][type] = candidateOptions;
-                  break;
+                  if (!options.length) {
+                    throw new Error(`AI returned no valid ${type} options for day ${dayNumber}.`);
+                  }
+                  normalizedDay[type + "Options"] = options;
+                  normalizedDay[type] = options.find((option) => option.name === candidateDay?.[type])?.name || options[0].name;
+                  normalizedDay[type + "Ingredients"] = options.find((option) => option.name === normalizedDay[type])?.ingredients || options[0].ingredients;
                 }
-                lastError = new Error(`AI returned no valid ${type} options for day ${dayNumber}.`);
+                generatedDay = normalizedDay;
+                break;
               } catch (error) {
                 lastError = error;
               }
             }
-            if (!resultsByDay[dayNumber - 1][type]) {
-              throw lastError || new Error(`AI failed to generate ${type} for day ${dayNumber}.`);
+            if (!generatedDay) {
+              throw lastError || new Error(`AI failed to generate meals for day ${dayNumber}.`);
             }
+            resultsByDay[dayNumber - 1] = generatedDay;
           }
         });
         await Promise.all(workers);
-
-        const generatedDays = resultsByDay.map((categoryResults, index) => {
-          const day = { day: index + 1 };
-          mealTypes.forEach((type) => {
-            const options = categoryResults[type];
-            day[type + "Options"] = options;
-            day[type] = options[0]?.name || "";
-            day[type + "Ingredients"] = options[0]?.ingredients || [];
-          });
-          return day;
-        });
-        generatedMeals = { days: generatedDays };
+        generatedMeals = { days: resultsByDay };
       } catch (aiError) {
         aiErrorMessage = aiError?.message || "Unknown OpenRouter error";
         console.error("AI meal generation failed:", aiErrorMessage);
