@@ -77,46 +77,6 @@ function formatMoney(value) {
   return `₹${Number(value || 0).toFixed(2)}`;
 }
 
-function buildReceiptSvg({ customerName, orderId, deliveredAt, items, total }) {
-  const itemRows = items.map((item, index) => {
-    const y = 330 + index * 58;
-    return `
-      <text x="64" y="${y}" class="item">${esc(item.name)}</text>
-      <text x="64" y="${y + 23}" class="muted">${esc(item.quantity)} ${esc(item.unit || "item")}</text>
-      <text x="656" y="${y}" class="amount" text-anchor="end">${esc(formatMoney(item.amount))}</text>
-      <line x1="64" y1="${y + 38}" x2="656" y2="${y + 38}" stroke="#e8e8e8"/>
-    `;
-  }).join("");
-
-  const height = Math.max(600, 500 + items.length * 58);
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="${height}" viewBox="0 0 720 ${height}">
-    <style>
-      text{font-family:Arial,Helvetica,sans-serif}
-      .muted{fill:#667085;font-size:16px}
-      .item{fill:#202124;font-size:18px;font-weight:600}
-      .amount{fill:#202124;font-size:18px;font-weight:600}
-    </style>
-    <rect width="720" height="${height}" rx="24" fill="#f4f7f2"/>
-    <rect x="24" y="24" width="672" height="${height - 48}" rx="18" fill="#ffffff"/>
-    <rect x="24" y="24" width="672" height="154" rx="18" fill="#176b45"/>
-    <path d="M24 150h672v28H24z" fill="#176b45"/>
-    <text x="64" y="78" fill="#ffffff" font-size="30" font-weight="700">MealMate</text>
-    <text x="64" y="119" fill="#e8f5ec" font-size="19">Your order has been delivered!</text>
-    <circle cx="628" cy="91" r="27" fill="#ffffff" opacity=".18"/>
-    <path d="M615 91l9 9 18-20" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="64" y="224" fill="#202124" font-size="23" font-weight="700">Delivery receipt</text>
-    <text x="64" y="260" class="muted">Order ID: ${esc(orderId)}</text>
-    <text x="64" y="287" class="muted">Delivered: ${esc(deliveredAt)}</text>
-    <text x="64" y="314" class="muted">Customer: ${esc(customerName)}</text>
-    ${itemRows}
-    <line x1="64" y1="${height - 112}" x2="656" y2="${height - 112}" stroke="#d0d5dd" stroke-width="2"/>
-    <text x="64" y="${height - 70}" fill="#202124" font-size="21" font-weight="700">Total paid</text>
-    <text x="656" y="${height - 70}" fill="#176b45" font-size="25" font-weight="700" text-anchor="end">${esc(formatMoney(total))}</text>
-    <text x="360" y="${height - 35}" fill="#667085" font-size="14" text-anchor="middle">Thank you for choosing MealMate!</text>
-  </svg>`;
-}
-
 async function sendPasswordResetEmail({ to, name, resetUrl }) {
   await sendEmail({
     to,
@@ -146,7 +106,6 @@ async function sendDeliveryReceiptEmail({ user, order }) {
   const customerName = user.name || "there";
   const orderId = order.orderId || "N/A";
   const total = Number(order.totalAmount || 0);
-  const receiptSvg = buildReceiptSvg({ customerName, orderId, deliveredAt, items, total });
   const textItems = items.map((item) =>
     `- ${item.name}: ${item.quantity} ${item.unit || ""} — ${formatMoney(item.amount)}`
   ).join("\n");
@@ -158,9 +117,9 @@ async function sendDeliveryReceiptEmail({ user, order }) {
     </tr>
   `).join("");
 
-  // Keep a fully HTML-rendered receipt as a fallback for email clients that block SVG.
+  // Render a single HTML receipt; plain text remains the email alternative.
   const html = `
-    <div style="margin:0;padding:24px 12px;background:#f4f7f2;font-family:Arial,Helvetica,sans-serif;color:#202124">\n      <div style="max-width:620px;margin:0 auto 16px;text-align:center"><img src="cid:mealmate-delivery-receipt" alt="MealMate delivery receipt" style="display:block;width:100%;max-width:620px;height:auto;border:0"></div>
+    <div style="margin:0;padding:24px 12px;background:#f4f7f2;font-family:Arial,Helvetica,sans-serif;color:#202124">
       <div style="max-width:620px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden">
         <div style="padding:28px 32px;background:#176b45;color:#fff">
           <div style="font-size:26px;font-weight:700">MealMate</div>
@@ -189,14 +148,6 @@ async function sendDeliveryReceiptEmail({ user, order }) {
     subject: `Your MealMate delivery receipt — ${orderId}`,
     text: `Hi ${customerName}, your order is delivered.\nOrder: ${orderId}\nDelivered: ${deliveredAt}\n${textItems}\nTotal: ${formatMoney(total)}`,
     html,
-    attachments: [
-      {
-        filename: `MealMate-Receipt-${String(orderId).replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`,
-        content: Buffer.from(receiptSvg, "utf8").toString("base64"),
-        content_type: "image/svg+xml",
-        content_id: "mealmate-delivery-receipt",
-      },
-    ],
   });
 }
 
