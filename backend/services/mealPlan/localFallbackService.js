@@ -231,14 +231,14 @@ function generateLocalMealPlan({ duration, diet, allowedPool }) {
     const dinnerOptions = buildLocalOptions(pool, "dinner", day, diet);
     days.push({
       day,
-      breakfast: breakfastOptions[0].name,
-      breakfastIngredients: breakfastOptions[0].ingredients,
+      breakfast: breakfastOptions[0]?.name || "",
+      breakfastIngredients: breakfastOptions[0]?.ingredients || [],
       breakfastOptions,
-      lunch: lunchOptions[0].name,
-      lunchIngredients: lunchOptions[0].ingredients,
+      lunch: lunchOptions[0]?.name || "",
+      lunchIngredients: lunchOptions[0]?.ingredients || [],
       lunchOptions,
-      dinner: dinnerOptions[0].name,
-      dinnerIngredients: dinnerOptions[0].ingredients,
+      dinner: dinnerOptions[0]?.name || "",
+      dinnerIngredients: dinnerOptions[0]?.ingredients || [],
       dinnerOptions,
     });
   }
