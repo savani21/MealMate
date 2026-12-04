@@ -140,9 +140,11 @@ export default function RecipeDetails() {
       const response = await fetch("/api/user/pantry/consume/" + recipe._id, { method: "POST", headers: { Authorization: "Bearer " + token } });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Pantry quantities could not be updated.");
-      const pantryResponse = await fetch("/api/user/pantry/compare/" + recipe._id, { headers: { Authorization: "Bearer " + token } });
-      const pantryData = await pantryResponse.json();
-      if (pantryResponse.ok && Array.isArray(pantryData.comparison)) setPantryComparison(pantryData.comparison);
+      try {
+        const pantryResponse = await fetch("/api/user/pantry/compare/" + recipe._id, { headers: { Authorization: "Bearer " + token } });
+        const pantryData = await pantryResponse.json();
+        if (pantryResponse.ok && Array.isArray(pantryData.comparison)) setPantryComparison(pantryData.comparison);
+      } catch (error) { console.warn("Pantry refresh failed after cooking", error); }
       setShowCookingMode(false);
       setTimerRunning(false);
       setShowRatingPrompt(true);
