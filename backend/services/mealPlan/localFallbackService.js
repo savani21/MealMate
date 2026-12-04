@@ -229,6 +229,19 @@ function generateLocalMealPlan({ duration, diet, allowedPool }) {
     const breakfastOptions = buildLocalOptions(pool, "breakfast", day, diet);
     const lunchOptions = buildLocalOptions(pool, "lunch", day, diet);
     const dinnerOptions = buildLocalOptions(pool, "dinner", day, diet);
+    const missingMeals = [
+      ["breakfast", breakfastOptions],
+      ["lunch", lunchOptions],
+      ["dinner", dinnerOptions],
+    ].filter(([, options]) => !Array.isArray(options) || options.length === 0)
+      .map(([mealType]) => mealType);
+
+    if (missingMeals.length) {
+      throw new Error(
+        `Not enough compatible pantry ingredients to generate ${missingMeals.join(", ")} for day ${day}. Add more ingredients or use Available + Recommended Ingredients.`
+      );
+    }
+
     days.push({
       day,
       breakfast: breakfastOptions[0].name,
