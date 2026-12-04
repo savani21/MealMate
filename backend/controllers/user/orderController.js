@@ -1,3 +1,4 @@
+const { formatOrderPlacedMessage } = require("../../utils/orderPlacedMessage");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
 
@@ -371,7 +372,7 @@ exports.checkout = async (req, res) => {
         type: "order-placed",
         referenceId: String(order._id),
         title: "Your grocery order has been placed!",
-        message: `Order ${order.orderId} is confirmed. Your estimated delivery is ${new Date(order.deliveryTime).toLocaleString()}.`,
+        message: formatOrderPlacedMessage(order),
         expectedDeliveryAt: order.deliveryTime,
         read: false,
       });
