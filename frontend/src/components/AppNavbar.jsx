@@ -214,7 +214,7 @@ export default function AppNavbar({ children }) {
         type="button"
         onClick={() => setOpenMenu((current) => current === group.label ? "" : group.label)}
         aria-expanded={openMenu === group.label}
-        className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold transition ${openMenu === group.label || group.items.some((item) => active(item.path)) ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50 hover:text-primary"}`}
+        className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-base font-semibold transition ${openMenu === group.label || group.items.some((item) => active(item.path)) ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50 hover:text-primary"}`}
       >
         {group.label}<ChevronDown className={`h-4 w-4 transition-transform ${openMenu === group.label ? "rotate-180" : ""}`} />
       </button>
@@ -222,7 +222,7 @@ export default function AppNavbar({ children }) {
         <div className="absolute left-0 top-full z-50 mt-3 w-64 rounded-2xl border border-gray-100 bg-white p-2 shadow-xl">
           {group.items.map(({ label, path, icon: Icon }) => (
             <button key={path + label} type="button" onClick={() => navigate(path)}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition ${active(path) ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50"}`}>
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-base font-medium transition ${active(path) ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50"}`}>
               <Icon className="h-4 w-4 shrink-0" />{label}
             </button>
           ))}
@@ -250,13 +250,13 @@ export default function AppNavbar({ children }) {
         </button>
 
         <nav aria-label="Main navigation" className="hidden flex-1 items-center justify-center gap-1 lg:flex">
-          <button type="button" onClick={() => navigate("/dashboard")} className={`rounded-full px-4 py-2 text-sm font-semibold transition ${active("/dashboard") ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50"}`}>Home</button>
+          <button type="button" onClick={() => navigate("/dashboard")} className={`rounded-full px-4 py-2 text-base font-semibold transition ${active("/dashboard") ? "bg-green-50 text-primary" : "text-gray-700 hover:bg-gray-50"}`}>Home</button>
           {groups.map(renderGroup)}
         </nav>
 
         <form onSubmit={submitSearch} role="search" className="hidden w-52 shrink-0 items-center gap-2 rounded-full border border-gray-200 bg-gray-50 px-3 py-2.5 focus-within:border-green-400 focus-within:bg-white xl:flex">
           <Search className="h-4 w-4 shrink-0 text-gray-400" />
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a recipe..." aria-label="Search recipes" className="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-gray-400" />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a recipe..." aria-label="Search recipes" className="w-full min-w-0 bg-transparent text-base outline-none placeholder:text-gray-400" />
         </form>
 
         <div className="ml-auto hidden shrink-0 items-center gap-2 lg:flex">
@@ -311,14 +311,14 @@ export default function AppNavbar({ children }) {
             <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search recipes or ingredients..." aria-label="Search recipes" className="w-full bg-transparent text-sm outline-none" />
             <button type="submit" className="text-sm font-semibold text-primary">Search</button>
           </form>
-          <button type="button" onClick={() => navigate("/dashboard")} className="mb-2 w-full rounded-xl px-3 py-3 text-left text-sm font-semibold text-gray-700 hover:bg-gray-50"><LayoutDashboard className="mr-2 inline h-4 w-4" />Home</button>
+          <button type="button" onClick={() => navigate("/dashboard")} className="mb-2 w-full rounded-xl px-3 py-3 text-left text-base font-semibold text-gray-700 hover:bg-gray-50"><LayoutDashboard className="mr-2 inline h-4 w-4" />Home</button>
           {groups.map((group) => (
             <section key={group.label} className="border-t border-gray-100 py-2">
-              <button type="button" onClick={() => setOpenMenu((current) => current === group.label ? "" : group.label)} aria-expanded={openMenu === group.label} className="flex w-full items-center justify-between px-3 py-3 text-left text-sm font-bold text-gray-900">
+              <button type="button" onClick={() => setOpenMenu((current) => current === group.label ? "" : group.label)} aria-expanded={openMenu === group.label} className="flex w-full items-center justify-between px-3 py-3 text-left text-base font-bold text-gray-900">
                 {group.label}<ChevronDown className={`h-4 w-4 transition-transform ${openMenu === group.label ? "rotate-180" : ""}`} />
               </button>
               {openMenu === group.label && <div className="grid grid-cols-2 gap-2 px-2 pb-2">
-                {group.items.map(({ label, path, icon: Icon }) => <button key={path + label} type="button" onClick={() => navigate(path)} className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-3 text-left text-xs font-semibold text-gray-700"><Icon className="h-4 w-4 text-primary" />{label}</button>)}
+                {group.items.map(({ label, path, icon: Icon }) => <button key={path + label} type="button" onClick={() => navigate(path)} className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-3 text-left text-sm font-semibold text-gray-700"><Icon className="h-4 w-4 text-primary" />{label}</button>)}
               </div>}
             </section>
           ))}
