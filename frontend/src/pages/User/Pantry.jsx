@@ -94,6 +94,23 @@ export default function Pantry() {
   const [suggestions, setSuggestions] = useState([]);
   const [name, setName] = useState("");
   const [ingredientSearch, setIngredientSearch] = useState("");
+  const [ingredientOpen, setIngredientOpen] = useState(false);
+  const selectedIngredient = suggestions.find(item => item._id === name);
+  const matchingIngredients = useMemo(() => {
+    const query = ingredientSearch.trim().toLowerCase();
+    const distance = (a, b) => {
+      let row = Array.from({length: b.length + 1}, (_, i) => i);
+      for (let i = 1; i <= a.length; i++) {
+        const next = [i];
+        for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j-1]+1,row[j]+1,row[j-1]+(a[i-1] === b[j-1] ? 0 : 1));
+        row = next;
+      }
+      return row[b.length];
+    };
+    const direct = suggestions.filter(item => [item.name, ...(item.aliases || [])].some(value => value.toLowerCase().includes(query)));
+    if (direct.length || query.length < 3) return direct;
+    return suggestions.filter(item => distance(item.name.toLowerCase(), query) <= (query.length > 5 ? 2 : 1));
+  }, [suggestions, ingredientSearch]);
   const [quantity, setQuantity] = useState("1");
   const [unit, setUnit] = useState("g");
   const [expiryDate, setExpiryDate] = useState("");
@@ -157,7 +174,7 @@ export default function Pantry() {
       });
       const data = await readJson(response);
       if (!response.ok) throw new Error(data.message || "Could not save ingredient");
-      setName(""); setQuantity("1"); setUnit("g"); setExpiryDate(""); setEditing(null);
+      setName(""); setIngredientSearch(""); setIngredientOpen(false); setQuantity("1"); setUnit("g"); setExpiryDate(""); setEditing(null);
       setMessage(data.message || "Pantry updated");
       await load();
     } catch (error) { setMessage(error.message); }
@@ -165,11 +182,11 @@ export default function Pantry() {
   };
 
   const startEdit = (item) => {
-    setEditing(item._id); setName(item.ingredientId || suggestions.find(entry => entry.normalizedName === item.name)?._id || ""); setIngredientSearch(""); setQuantity(String(item.quantity)); setUnit(item.unit);
+    setEditing(item._id); setName(item.ingredientId || suggestions.find(entry => entry.normalizedName === item.name)?._id || ""); setIngredientSearch(suggestions.find(entry => entry._id === item.ingredientId || entry.normalizedName === item.name)?.name || item.name); setIngredientOpen(false); setQuantity(String(item.quantity)); setUnit(item.unit);
     setExpiryDate(item.expiryDate ? new Date(item.expiryDate).toISOString().slice(0, 10) : "");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const cancelEdit = () => { setEditing(null); setName(""); setQuantity("1"); setUnit("g"); setExpiryDate(""); };
+  const cancelEdit = () => { setEditing(null); setName(""); setIngredientSearch(""); setIngredientOpen(false); setQuantity("1"); setUnit("g"); setExpiryDate(""); };
   const remove = async (id) => {
     if (!window.confirm("Remove this ingredient from your pantry?")) return;
     try {
@@ -206,11 +223,17 @@ export default function Pantry() {
         <form id="add-pantry-item" onSubmit={save} className="rounded-[24px] border border-[#e8ece2] bg-white p-5 shadow-sm sm:p-6">
           <div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[.15em] text-[#719077]">{editing ? "Edit your stock" : "Build your pantry"}</p><h2 className="mt-1 text-xl font-extrabold">{editing ? "Update ingredient" : "Add an ingredient"}</h2></div><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#edf6e8] text-[#39834b]"><ShoppingBasket className="h-5 w-5"/></span></div>
           <div className="space-y-3">
-            <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Ingredient name</label><input value={ingredientSearch} onChange={e => setIngredientSearch(e.target.value)} placeholder="Search ingredient or alias" className="w-full rounded-xl border border-[#e3e9df] px-4 py-2 text-sm"/><select required value={name} onChange={e => setName(e.target.value)} className="mt-2 w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm"><option value="">Select ingredient</option>{suggestions.filter(item => item._id === name || [item.name, ...(item.aliases || [])].some(value => value.toLowerCase().includes(ingredientSearch.toLowerCase()))).map(item => <option key={item._id} value={item._id}>{item.name}</option>)}</select></div>
+            <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Ingredient name</label><div className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setIngredientOpen(false); }}>
+              <input id="pantry-ingredient" autoComplete="off" value={ingredientSearch} onFocus={() => setIngredientOpen(true)} onChange={e => { setIngredientSearch(e.target.value); setName(""); setIngredientOpen(true); }} onKeyDown={e => { if (e.key === "Escape") setIngredientOpen(false); if (e.key === "Enter" && ingredientOpen) { e.preventDefault(); if (matchingIngredients.length === 1) { setName(matchingIngredients[0]._id); setIngredientSearch(matchingIngredients[0].name); setIngredientOpen(false); } } }} placeholder="Search and select ingredient" aria-expanded={ingredientOpen} aria-controls="pantry-ingredient-options" className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm" required/>
+              {ingredientOpen && <div id="pantry-ingredient-options" className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-[#e3e9df] bg-white p-1 shadow-lg">
+                {matchingIngredients.length ? matchingIngredients.map(item => <button type="button" key={item._id} onClick={() => { setName(item._id); setIngredientSearch(item.name); setIngredientOpen(false); }} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[#edf6e8] focus:bg-[#edf6e8]">{item.name}</button>) : <p className="p-3 text-xs text-[#788278]">No matching ingredients. Try another spelling.</p>}
+              </div>}
+              {selectedIngredient && <p className="mt-1 text-xs text-[#267342]">Selected: {selectedIngredient.name}</p>}
+            </div></div>
             <div className="grid grid-cols-2 gap-3"><div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Quantity</label><input type="number" min="0.01" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm outline-none focus:border-[#72a66b]" required/></div><div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Unit</label><select value={unit} onChange={(e) => setUnit(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-3 py-3 text-sm outline-none focus:border-[#72a66b]"><option value="g">Grams (g)</option><option value="kg">Kilograms (kg)</option><option value="ml">Millilitres (ml)</option><option value="l">Litres (l)</option><option value="piece">Pieces</option><option value="cup">Cups</option><option value="tbsp">Tablespoons</option><option value="tsp">Teaspoons</option></select></div></div>
             <div><label className="mb-1.5 block text-xs font-semibold text-[#59665b]">Best before <span className="font-normal text-[#9aa49a]">(optional)</span></label><input type="date" min={new Date().toISOString().slice(0,10)} value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="w-full rounded-xl border border-[#e3e9df] bg-[#fbfcf9] px-4 py-3 text-sm outline-none focus:border-[#72a66b]"/></div>
           </div>
-          <div className="mt-5 flex gap-2"><button disabled={saving} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#267342] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#1b5e35] disabled:opacity-60">{editing ? <Check className="h-4 w-4"/> : <Plus className="h-4 w-4"/>}{saving ? "Saving..." : editing ? "Save changes" : "Add to pantry"}</button>{editing && <button type="button" onClick={cancelEdit} className="rounded-xl border border-[#e3e9df] px-4 text-[#68766a] hover:bg-[#f7faf4]"><X className="h-4 w-4"/></button>}</div>
+          <div className="mt-5 flex gap-2"><button disabled={saving || !selectedIngredient} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#267342] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#1b5e35] disabled:opacity-60">{editing ? <Check className="h-4 w-4"/> : <Plus className="h-4 w-4"/>}{saving ? "Saving..." : editing ? "Save changes" : "Add to pantry"}</button>{editing && <button type="button" onClick={cancelEdit} className="rounded-xl border border-[#e3e9df] px-4 text-[#68766a] hover:bg-[#f7faf4]"><X className="h-4 w-4"/></button>}</div>
           <p className="mt-3 text-[11px] leading-5 text-[#9aa49a]">Each addition is saved as a separate batch so its expiry date stays accurate.</p>
           {message && <p role="status" className="mt-3 rounded-xl bg-[#f1f7ed] px-3 py-2 text-xs font-medium text-[#39734a]">{message}</p>}
         </form>
