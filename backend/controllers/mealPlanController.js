@@ -183,6 +183,7 @@ Do not include markdown or explanations outside JSON.
       // with the deterministic local recipe templates.
       let aiErrorMessage = null;
       try {
+        if (process.env.MEAL_GENERATION_MODE !== "ai") throw new Error("Fast local planning enabled");
         // Generate each day/category independently. This keeps every response
         // small enough for model output limits while preserving one combined
         // response for the existing frontend.
@@ -221,7 +222,7 @@ Rules:
             let result;
             let lastError;
             // Retry only the failed category once.
-            for (let attempt = 1; attempt <= 2; attempt += 1) {
+            for (let attempt = 1; attempt <= 1; attempt += 1) {
               try {
                 result = await generateWithOpenRouter(categoryPrompt, 1, 12000);
                 const candidateOptions = Array.isArray(result?.options)
@@ -432,7 +433,7 @@ Rules:
     }
     // USDA lookups run in small batches to avoid flooding the external API on
     // 3- or 7-day plans. Local estimates are already attached to every option.
-    for (let index = 0; index < selectedNutritionJobs.length; index += 4) {
+    for (let index = 0; process.env.MEAL_NUTRITION_USDA === "true" && index < selectedNutritionJobs.length; index += 4) {
       const batch = selectedNutritionJobs.slice(index, index + 4);
       await Promise.all(batch.map(({ selected }) => attachMealNutrition(selected, true)));
     }
