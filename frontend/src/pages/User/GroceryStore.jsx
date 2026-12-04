@@ -97,7 +97,7 @@ export default function GroceryStore() {
     loadCart();
     if (listId) loadRequestedGroceryList();
     else loadStore(requestedIngredientsFromUrl);
-  }, [listId]);
+  }, [listId, search]);
 
   const loadRequestedGroceryList = async () => {
     try {
@@ -873,7 +873,7 @@ export default function GroceryStore() {
                   Print
                 </button>
                 <button
-                  onClick={() => setReceipt(null)}
+                  onClick={() => { setReceipt(null); setRequestedItems([]); setNeededItemsOpen(false); setSearchText(""); setLocation("/grocery-store", { replace: true }); }}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-primary text-white text-sm font-semibold hover:opacity-90 transition"
                 >
                   <X className="w-4 h-4" />
