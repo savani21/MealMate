@@ -1,3 +1,5 @@
+const nodemailer = require("nodemailer");
+let smtpTransport;
 const RESEND_API_URL = "https://api.resend.com/emails";
 const DEFAULT_SENDER = "MealMate <onboarding@resend.dev>";
 
@@ -5,8 +7,21 @@ const sender = () => String(process.env.EMAIL_FROM || DEFAULT_SENDER).trim();
 
 async function sendEmail({ to, subject, text, html, attachments = [] }) {
   const apiKey = String(process.env.RESEND_API_KEY || "").trim();
-  if (!apiKey) {
-    throw new Error("Email is not configured. Set RESEND_API_KEY in the backend environment.");
+  const user = String(process.env.EMAIL_USER || "").trim();
+  const host = String(process.env.EMAIL_HOST || "smtp.gmail.com").trim();
+  const pass = String(process.env.EMAIL_PASS || "").trim();
+  const provider = String(process.env.EMAIL_PROVIDER || (apiKey ? "resend" : "smtp")).toLowerCase();
+  if (provider === "smtp" && user && pass) {
+    const port = Number(process.env.EMAIL_PORT || 465);
+    if (!smtpTransport) smtpTransport = nodemailer.createTransport({
+      host, port, secure: String(process.env.EMAIL_SECURE ?? (port === 465)).toLowerCase() === "true",
+      auth: { user, pass: host.toLowerCase() === "smtp.gmail.com" ? pass.replace(/\s+/g, "") : pass },
+      connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 15000,
+    });
+    return smtpTransport.sendMail({ from: process.env.EMAIL_FROM || user, to, subject, text, html, attachments });
+  }
+  if (provider !== "resend" || !apiKey) {
+    throw new Error("Email is not configured. Set EMAIL_USER and EMAIL_PASS for SMTP or RESEND_API_KEY for Resend.");
   }
 
   const response = await fetch(RESEND_API_URL, {
