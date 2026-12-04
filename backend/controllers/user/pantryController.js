@@ -1,3 +1,4 @@
+const { listIngredients, resolveIngredient, migratePantry } = require("../../services/ingredientMasterService");
 const PantryItem = require("../../models/user/PantryItem");
 const { processDueOrders } = require("./orderController");
 const { normalizeIngredientName, isCommonHouseholdIngredient } = require("../../utils/ingredientMatcher");
@@ -7,6 +8,7 @@ const { activePantryQuery, getLocalDayStartUtc } = require("../../utils/pantryEx
 exports.listPantry = async (req, res) => {
   try {
     await processDueOrders();
+    await migratePantry(req.user.id);
     const items = await PantryItem.find({ user: req.user.id }).sort({ name: 1 }).lean();
     res.json({ items });
   } catch (error) {
@@ -16,7 +18,9 @@ exports.listPantry = async (req, res) => {
 
 exports.addPantryItem = async (req, res) => {
   try {
-    const name = String(req.body.name || "").trim().toLowerCase();
+    const ingredient = await resolveIngredient(req.body.ingredientId);
+    if (!ingredient) return res.status(400).json({ message: "Select an ingredient from the master list." });
+    const name = ingredient.normalizedName;
     const quantity = Number(req.body.quantity);
     const unit = String(req.body.unit || "").trim().toLowerCase();
     const expiryDate = req.body.expiryDate ? new Date(req.body.expiryDate) : null;
@@ -26,7 +30,7 @@ exports.addPantryItem = async (req, res) => {
     }
     // Each addition is a distinct stock batch. This preserves the expiry date
     // of older stock and prevents fresh stock inheriting an expired date.
-    const item = await PantryItem.create({ user: req.user.id, name, quantity, unit, expiryDate });
+    const item = await PantryItem.create({ user: req.user.id, ingredientId: ingredient._id, name, quantity, unit, expiryDate });
     res.status(201).json({ message: "New pantry batch added", item });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ message: "Could not create a separate pantry batch. Please retry." });
@@ -37,7 +41,12 @@ exports.addPantryItem = async (req, res) => {
 exports.updatePantryItem = async (req, res) => {
   try {
     const updates = {};
-    if (req.body.name !== undefined) updates.name = String(req.body.name).trim().toLowerCase();
+    if (req.body.name !== undefined || req.body.ingredientId !== undefined) {
+      const ingredient = await resolveIngredient(req.body.ingredientId);
+      if (!ingredient) return res.status(400).json({ message: "Select an ingredient from the master list." });
+      updates.name = ingredient.normalizedName;
+      updates.ingredientId = ingredient._id;
+    }
     if (req.body.unit !== undefined) updates.unit = String(req.body.unit).trim().toLowerCase();
     if (req.body.expiryDate !== undefined) {
       if (req.body.expiryDate === null || req.body.expiryDate === "") updates.expiryDate = null;
@@ -120,6 +129,7 @@ exports.consumeRecipeIngredients = async (req, res) => {
       return amount;
     };
     const skipped = [];
+    const unavailable = [];
     const requirements = [];
     const remainingByBatch = new Map(pantry.map((item) => [String(item._id), Number(item.quantity)]));
     const batchExpiryOrder = (a, b) => {
@@ -140,11 +150,11 @@ exports.consumeRecipeIngredients = async (req, res) => {
         .filter((entry) => canonical(entry.name) === canonical(required.name) &&
           remainingByBatch.get(String(entry._id)) > 0)
         .sort(batchExpiryOrder);
-      if (!candidates.length) return res.status(409).json({ message: "Some recipe ingredients are not in your usable pantry stock.", unavailable: [raw], skipped });
+      if (!candidates.length) { unavailable.push(raw); continue; }
       const compatible = candidates.filter((entry) => normalizeAmount(remainingByBatch.get(String(entry._id)), entry.unit).unit === need.unit);
       const totalAvailable = compatible.reduce((sum, entry) => sum + normalizeAmount(remainingByBatch.get(String(entry._id)), entry.unit).quantity, 0);
       if (totalAvailable + 0.000001 < need.quantity) {
-        return res.status(409).json({ message: "You do not have enough usable ingredients across your pantry batches.", unavailable: [raw], skipped });
+        unavailable.push(raw);
       }
       let stillNeeded = need.quantity;
       for (const item of compatible) {
@@ -152,7 +162,7 @@ exports.consumeRecipeIngredients = async (req, res) => {
         const batchId = String(item._id);
         const have = normalizeAmount(remainingByBatch.get(batchId), item.unit);
         const take = Math.min(have.quantity, stillNeeded);
-        const storedTake = toStoredUnit(take, need.unit, item.unit);
+        const storedTake = Math.min(remainingByBatch.get(batchId), take / have.quantity * remainingByBatch.get(batchId));
         remainingByBatch.set(batchId, Math.max(0, remainingByBatch.get(batchId) - storedTake));
         requirements.push({ item, deductQuantity: storedTake, ingredient: raw });
         stillNeeded -= take;
@@ -195,9 +205,10 @@ exports.consumeRecipeIngredients = async (req, res) => {
 
     const items = await PantryItem.find({ user: req.user.id }).sort({ name: 1 }).lean();
     return res.json({
-      message: requirements.length ? "Recipe marked as cooked and pantry quantities updated." : "No measurable ingredient quantities were found, so pantry stock was not changed.",
+      message: unavailable.length ? "Cooking completed. Available pantry stock was updated; unrecorded or insufficient ingredients were skipped or partially deducted." : "Cooking completed. Available pantry stock updated where measurable.",
       deducted: deductions.flatMap((item) => item.ingredients),
       skipped,
+      unavailable,
       items,
     });
   } catch (error) {
@@ -302,4 +313,9 @@ exports.compareRecipeWithPantry = async (req, res) => {
   } catch (error) {
     return res.status(500).json({ message: "Failed to compare recipe ingredients", error: error.message });
   }
+};
+
+exports.getIngredientMaster = async (req, res) => {
+  try { res.json({ items: await listIngredients() }); }
+  catch (error) { res.status(500).json({ message: "Could not load ingredient master." }); }
 };
