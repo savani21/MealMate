@@ -11,10 +11,7 @@ async function generateWithOpenRouter(messages, responseFormat) {
   }
 
   // Match the meal planner timeout: free models can take longer during busy periods.
-  const timeoutMs = Math.max(
-    75000,
-    Number(process.env.OPENROUTER_RECIPE_TIMEOUT_MS) || 75000
-  );
+  const timeoutMs = Math.max(1000, Math.min(15000, Number(process.env.OPENROUTER_RECIPE_TIMEOUT_MS) || 8000));
   const startedAt = Date.now();
   let response;
   try {
@@ -168,6 +165,7 @@ Do not invent medical claims. Keep the recipe realistic and easy to prepare.
     let recipeData;
     let usedFallback = false;
     try {
+      if (process.env.RECIPE_GENERATION_MODE === "local") throw new Error("Fast local recipe generation enabled");
       const raw = await generateWithOpenRouter([{ role: "user", content: prompt }], { type: "json_object" });
       recipeData = JSON.parse(raw);
       if (!recipeData || typeof recipeData !== "object" || !recipeData.name || !Array.isArray(recipeData.ingredients) || !Array.isArray(recipeData.instructions)) {
