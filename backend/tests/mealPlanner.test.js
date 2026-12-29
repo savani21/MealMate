@@ -1,0 +1,117 @@
+const { test, beforeEach, afterEach } = require("node:test");
+const assert = require("node:assert/strict");
+const MealPlan = require("../models/MealPlan");
+const Pantry = require("../models/user/PantryItem");
+const Grocery = require("../models/user/GroceryList");
+const Recipe = require("../models/user/Recipe");
+const { createMealPlan } = require("../controllers/mealPlanController");
+
+const ingredients = "rice, onion, potato, tomato, wheat flour, paneer, moong dal, poha, carrot, peas";
+const types = ["breakfast", "lunch", "dinner"];
+const env = { ...process.env };
+beforeEach(t => {
+  delete process.env.OPENROUTER_API_KEY;
+  t.mock.method(Pantry, "find", () => ({ select() { return this; }, lean: async () => [] }));
+});
+afterEach(() => {
+  for (const key of ["OPENROUTER_API_KEY", "OPENROUTER_TIMEOUT_MS"]) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+});
+
+async function request(overrides = {}) {
+  const body = { diet: "vegetarian", goal: "healthy-eating", duration: 1,
+    availableIngredients: ingredients, ingredientMode: "available", previewOnly: true, ...overrides };
+  const res = { status(code) { this.code = code; return this; }, json(data) { this.data = data; } };
+  await createMealPlan({ user: { id: "demo" }, body }, res);
+  return res;
+}
+
+for (const duration of [1, 3, 7]) {
+  test(duration + "-day preview contains three distinct measured choices per meal", async () => {
+    const { code, data } = await request({ duration });
+    assert.equal(code, 200);
+    assert.equal(data.days.length, duration);
+    for (const day of data.days) for (const type of types) {
+      const options = day[type + "Options"];
+      assert.equal(options.length, 3);
+      assert.equal(new Set(options.map(o => o.name)).size, 3);
+      for (const option of options) {
+        assert.ok(option.nutrition.calories > 0);
+        for (const item of option.ingredients) {
+          assert.ok(ingredients.split(", ").includes(item.name));
+          assert.match(item.quantity, /^\d+ g$/);
+        }
+      }
+    }
+    if (duration > 1) assert.notEqual(data.days[0].breakfast, data.days[1].breakfast);
+  });
+}
+
+test("provider timeout is bounded to one request for seven days", async t => {
+  process.env.OPENROUTER_API_KEY = "mock";
+  process.env.OPENROUTER_TIMEOUT_MS = "25";
+  const fetch = t.mock.method(global, "fetch", (_, { signal }) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("missed deadline")), 1500);
+    signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); });
+  }));
+  const result = await request({ duration: 7 });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
+  assert.equal(result.code, 200);
+  assert.equal(result.data.generatedBy, "local-fallback");
+});
+
+test("partial AI output is validated and filled from approved ingredients", async t => {
+  process.env.OPENROUTER_API_KEY = "mock";
+  const dish = name => ({ name: name + " dish", ingredients: [{ name, quantity: "60 g" }] });
+  const content = JSON.stringify({ lunch: [dish("rice"), dish("broccoli"), null], dinner: {} });
+  t.mock.method(global, "fetch", async () => Response.json({ choices: [{ message: { content } }] }));
+  const { data } = await request();
+  assert.equal(data.days[0].lunch, "rice dish");
+  assert.equal(data.days[0].lunchOptions.length, 3);
+  assert.ok(!JSON.stringify(data).includes("broccoli"));
+});
+
+test("sparse pantry gets guidance, recommended mode respects diet", async () => {
+  const body = { availableIngredients: "rice", recommendedIngredients: "onion, tomato, potato, paneer", diet: "vegan" };
+  assert.equal((await request(body)).code, 422);
+  const result = await request({ ...body, ingredientMode: "recommended" });
+  assert.equal(result.code, 200);
+  assert.ok(!JSON.stringify(result.data).includes("paneer"));
+  assert.equal((await request({ availableIngredients: "egg, rice" })).code, 400);
+});
+
+test("save preserves third choice and builds groceries without another AI request", async t => {
+  const { data } = await request();
+  const day = data.days[0];
+  day.lunch = day.lunchOptions[2].name;
+  t.mock.method(MealPlan, "create", async doc => ({ ...doc, _id: "plan" }));
+  t.mock.method(Recipe, "find", () => ({ lean: async () => [] }));
+  t.mock.method(Grocery, "findOne", async () => null);
+  const update = t.mock.method(Grocery, "findOneAndUpdate", async () => ({}));
+  process.env.OPENROUTER_API_KEY = "mock";
+  const fetch = t.mock.method(global, "fetch", async () => { throw Error("Unexpected fetch"); });
+  const saved = await request({ previewOnly: false, selectedDays: data.days });
+  assert.equal(saved.code, 201);
+  const meal = saved.data.mealPlan.meals[0];
+  assert.equal(meal.lunch, day.lunchOptions[2].name);
+  assert.deepEqual(meal.lunchIngredients, day.lunchOptions[2].ingredients);
+  assert.equal(update.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 0);
+  day.lunch = "unselected dish";
+  assert.equal((await request({ previewOnly: false, selectedDays: data.days })).code, 422);
+});
+
+test("expired ingredients are excluded and non-JSON provider failures recover", async t => {
+  Pantry.find.mock.mockImplementation(() => ({
+    select() { return this; }, lean: async () => [{ name: "paneer" }],
+  }));
+  process.env.OPENROUTER_API_KEY = "mock";
+  t.mock.method(global, "fetch", async () => new Response("Service unavailable", { status: 503 }));
+  const { code, data } = await request({ goal: "weight-gain", duration: 7 });
+  assert.equal(code, 200);
+  assert.equal(data.generatedBy, "local-fallback");
+  assert.ok(!JSON.stringify(data.days).toLowerCase().includes("paneer"));
+});

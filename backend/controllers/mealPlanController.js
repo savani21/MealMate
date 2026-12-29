@@ -4,9 +4,9 @@ const { normalizeIngredientName, isCommonHouseholdIngredient } = require("../uti
 const Recipe = require("../models/user/Recipe");
 const PantryItem = require("../models/user/PantryItem");
 const { getLocalDayStartUtc } = require("../utils/pantryExpiry");
-const { parseIngredient } = require("../services/nutritionEstimator");
+const { parseIngredient, estimateRecipeNutrition } = require("../services/nutritionEstimator");
 const { attachMealNutrition } = require("../services/mealPlan/nutritionService");
-const { DIET_RULES, DIET_FORBIDDEN, mealViolatesDiet } = require("../services/mealPlan/validationService");
+const { DIET_RULES, DIET_FORBIDDEN } = require("../services/mealPlan/validationService");
 const {
   upsertGroceryListForMealPlan,
 } = require("./user/groceryController");
@@ -21,10 +21,6 @@ function cleanList(value) {
 }
 
 
-
-function makeIngredient(name, quantity) {
-  return { name, quantity };
-}
 
 function isPlanMealEditable(mealPlan, dayNumber, mealType, now = new Date()) {
   if (!mealPlan || mealPlan.isArchived || !mealPlan.createdAt) return false;
@@ -42,7 +38,7 @@ function isPlanMealEditable(mealPlan, dayNumber, mealType, now = new Date()) {
   return startHour !== undefined && now.getHours() < startHour;
 }
 
-const { buildLocalOptions, generateLocalMealPlan } = require("../services/mealPlan/localFallbackService");
+const { buildLocalOptions } = require("../services/mealPlan/localFallbackService");
 
 
 exports.createMealPlan = async (req, res) => {
@@ -78,7 +74,7 @@ exports.createMealPlan = async (req, res) => {
       });
     }
 
-    const requestedAvailable = cleanList(availableIngredients || ingredients).filter((item) => !isCommonHouseholdIngredient(item));
+    const requestedAvailable = cleanList(availableIngredients ?? ingredients).filter((item) => !isCommonHouseholdIngredient(item));
     const expiredPantryItems = await PantryItem.find({ user: req.user.id, expiryDate: { $lt: getLocalDayStartUtc() } }).select("name").lean();
     const expiredPantryNames = new Set(expiredPantryItems.map((item) => normalizeIngredientName(item.name)));
     const available = requestedAvailable.filter((name) => !expiredPantryNames.has(normalizeIngredientName(name)));
@@ -109,332 +105,116 @@ exports.createMealPlan = async (req, res) => {
       });
     }
 
-    const prompt = `
-Create a practical personalized ${duration}-day meal plan.
-
-User goal: ${goal}
-Diet type: ${diet}
-Diet restriction: ${DIET_RULES[diet] || "Follow the selected diet type exactly."}
-
-Ingredients the user ALREADY HAS in their pantry:
-${JSON.stringify(available)}
-
-Ingredients the user is willing to buy if needed:
-${JSON.stringify(recommended)}
-
-Allowed ingredient pool for this plan:
-${JSON.stringify(allowedPool)}
-
-Planning mode: ${ingredientMode === "recommended" ? "Available + Recommended Ingredients" : "Only Available Ingredients"}
-
-Cuisine preference:
-- Prefer Indian cuisine and familiar Indian home-style dishes by default, whenever they can be made realistically from the allowed ingredients.
-- Suggest a varied mix of regional Indian dishes rather than repeating the same generic rice or vegetable bowl.
-- Consider dishes such as poha, upma, idli-sambar, dosa, thepla, paratha, dhokla, dal-khichdi, rajma-chawal, chole, pulao, jeera rice, roti-sabzi, paneer dishes, and Indian-style soups, adapting to the user's diet.
-- These are examples, not mandatory recipes. Choose dishes only when their required ingredients are available in the allowed ingredient pool and compatible with the user's diet.
-- ${ingredientMode === "recommended" ? "Use only ingredients from the allowed ingredient pool (pantry + recommended). Do not add ingredients outside that pool." : "STRICT MODE: every ingredient in every recipe MUST exist in the selected pantry ingredient list. Never add an unselected ingredient, even as a garnish, spice, oil, salt or optional item. If a dish needs an ingredient not in the list, choose another dish."}.
-- Generate up to THREE candidate recipes for each meal category so server-side validation can retain the best three valid options. Make candidates meaningfully different from one another. Every candidate must strictly follow the allowed ingredient pool; do not add any outside ingredient.
-- Within the same day, breakfast, lunch and dinner MUST have different recipe names and must not repeat the same dish under different meal categories.
-- Across a 3-day or 7-day plan, avoid repeating a recipe name wherever practical; prioritize variety.
-
-Rules:
-1. Every meal must have its own complete ingredient list.
-2. Use pantry ingredients first whenever practical.
-3. Treat the allowed ingredient pool as ingredients the user already has; prioritize these ingredients in every meal.
-4. Every recipe ingredient must come from the allowed ingredient pool. Do not add ingredients outside the pool.
-5. In "Only Available Ingredients" mode, every recipe must be fully cookable using only selected pantry ingredients. In "Available + Recommended Ingredients" mode, use pantry and recommended ingredients only.
-6. Follow the selected diet restriction strictly for every ingredient.
-7. Do not put the recipe name in its ingredient list.
-8. Keep ingredients specific to the meal and include realistic quantities.
-9. Quantities should be short and practical.
-10. Return up to 3 distinct recipe candidates for breakfast, lunch and dinner. Each candidate must have a complete ingredient list using ONLY ingredients from the allowed ingredient pool. The server will keep up to 3 valid candidates per meal.
-11. The first option must be the default meal name and ingredient list. Give each option a distinct name, short description, preparation time and complete ingredient list.
-
-Return ONLY valid JSON in exactly this structure:
-{
-  "days": [
-    {
-      "day": 1,
-      "breakfast": "selected recipe name (same as first option)",
-      "breakfastIngredients": [{"name": "ingredient", "quantity": "quantity"}],
-      "breakfastOptions": [{"name":"recipe name","description":"short description","prepTime":"15 minutes","ingredients":[{"name":"ingredient","quantity":"quantity"}]}],
-      "lunch": "selected recipe name (same as first option)",
-      "lunchIngredients": [{"name": "ingredient", "quantity": "quantity"}],
-      "lunchOptions": [{"name":"recipe name","description":"short description","prepTime":"30 minutes","ingredients":[{"name":"ingredient","quantity":"quantity"}]}],
-      "dinner": "selected recipe name (same as first option)",
-      "dinnerIngredients": [{"name": "ingredient", "quantity": "quantity"}],
-      "dinnerOptions": [{"name":"recipe name","description":"short description","prepTime":"30 minutes","ingredients":[{"name":"ingredient","quantity":"quantity"}]}]
-    }
-  ]
-}
-Do not include markdown or explanations outside JSON.
-`;
-
-    // A preview request returns recipe choices without saving a meal plan.
-    // The final save request sends the exact selected options back to this endpoint.
-    let generatedMeals;
-    let generatedBy = "openrouter";
-    if (Array.isArray(req.body.selectedDays) && req.body.selectedDays.length) {
-      generatedMeals = { days: req.body.selectedDays };
-      generatedBy = "user-selected";
+    const types = ["breakfast", "lunch", "dinner"];
+    const selected = req.body.selectedDays;
+    const savingSelection = selected !== undefined;
+    const allowedNames = new Set(allowedPool.map(normalizeIngredientName));
+    const validOption = (option) => {
+      if (typeof option?.name !== "string" || !option.name.trim() ||
+          (option.prepTime != null && typeof option.prepTime !== "string") ||
+          (option.description != null && typeof option.description !== "string") ||
+          DIET_FORBIDDEN[diet]?.test(option.name) ||
+          !Array.isArray(option.ingredients) || !option.ingredients.length) return false;
+      return option.ingredients.every(item => {
+        if (typeof item?.quantity !== "string" || typeof item.name !== "string" || !allowedNames.has(normalizeIngredientName(item.name)) ||
+            DIET_FORBIDDEN[diet]?.test(item.name)) return false;
+        const parsed = parseIngredient(item);
+        // A measured ingredient can be absent from the nutrition catalogue.
+        // The estimator flags those as partial instead of discarding the dish.
+        return parsed?.grams > 0 ||
+          (parsed?.error === "Ingredient not in nutrition catalogue" && /^\d/.test(item.quantity));
+      });
+    };
+    let generatedBy = "user-selected";
+    let days;
+    if (savingSelection) {
+      if (!Array.isArray(selected) || selected.length !== Number(duration) ||
+          selected.some((day, i) => day?.day !== i + 1)) {
+        return res.status(422).json({ success: false, message: "Please preview the selected duration again." });
+      }
+      days = selected;
     } else {
-      // Try the configured AI provider for previews and direct generation.
-      // If the key is missing or the provider fails, keep planning available
-      // with the deterministic local recipe templates.
-      let aiErrorMessage = null;
+      // One small set of AI suggestions for the entire plan. A provider outage
+      // or malformed response must never prevent use of the local catalogue.
+      let suggestions;
       try {
-        // Generate each day/category independently. This keeps every response
-        // small enough for model output limits while preserving one combined
-        // response for the existing frontend.
-        const mealTypes = ["breakfast", "lunch", "dinner"];
-        const dayCount = Number(duration);
-        const jobs = [];
-        for (let dayNumber = 1; dayNumber <= dayCount; dayNumber += 1) {
-          for (const type of mealTypes) jobs.push({ dayNumber, type });
-        }
-
-        // Run a bounded pool across all days instead of waiting for each day's
-        // three requests to finish before starting the next day.
-        const resultsByDay = Array.from({ length: dayCount }, () => ({}));
-        let nextJobIndex = 0;
-        const workerCount = Math.min(6, jobs.length);
-        const workers = Array.from({ length: workerCount }, async () => {
-          while (nextJobIndex < jobs.length) {
-            const job = jobs[nextJobIndex++];
-            const { dayNumber, type } = job;
-            const categoryPrompt = `
-You are MealMate, an expert Indian home-cooking meal planner.
-Generate ONLY 3 distinct ${type} recipe options for day ${dayNumber}.
-User goal: ${goal}
-Diet: ${diet}. Restriction: ${DIET_RULES[diet] || "Follow the selected diet exactly."}
-Planning mode: ${ingredientMode === "recommended" ? "Pantry + recommended ingredients" : "Selected pantry ingredients only"}.
-Allowed ingredients (the complete permitted list): ${JSON.stringify(allowedPool)}
-Rules:
-- Use ONLY ingredients from the permitted list. Do not add oil, salt, spices, garnish, water or any other unlisted ingredient.
-- Prefer practical, familiar Indian home-style recipes that can genuinely be made from the permitted ingredients.
-- Follow the diet restriction exactly.
-- Return exactly 3 meaningfully different recipes, each with a short description, prepTime, a servings integer (usually 1 or 2), and a complete ingredient list with explicit measurable quantities and a state field ("raw", "cooked", or "as_purchased"). Always distinguish dry/raw rice and dal from cooked rice and cooked dal. Do not use "as needed" or "to taste" for ingredients that contribute meaningful calories or macros. Use grams/ml where practical and cups/tbsp/tsp/pieces only when appropriate.
-- Do not include a recipe name in its own ingredient list.
-- Return valid JSON only, with this exact shape:
-{"options":[{"name":"recipe name","description":"short description","prepTime":"20 minutes","servings":2,"ingredients":[{"name":"ingredient from permitted list","quantity":"120 g","state":"raw"}]}]}
-`;
-            let result;
-            let lastError;
-            // Retry only the failed category once.
-            for (let attempt = 1; attempt <= 2; attempt += 1) {
-              try {
-                result = await generateWithOpenRouter(categoryPrompt, 1, 12000);
-                const candidateOptions = Array.isArray(result?.options)
-                  ? result.options
-                  : Array.isArray(result?.[type + "Options"])
-                    ? result[type + "Options"]
-                    : [];
-                if (candidateOptions.length) {
-                  resultsByDay[dayNumber - 1][type] = candidateOptions;
-                  break;
-                }
-                lastError = new Error(`AI returned no valid ${type} options for day ${dayNumber}.`);
-              } catch (error) {
-                lastError = error;
-              }
-            }
-            if (!resultsByDay[dayNumber - 1][type]) {
-              throw lastError || new Error(`AI failed to generate ${type} for day ${dayNumber}.`);
+        suggestions = await generateWithOpenRouter(`
+Suggest one Indian home-style recipe each for breakfast, lunch and dinner.
+Goal: ${goal}. Diet: ${diet}. ${DIET_RULES[diet]}
+Use only these exact ingredient names: ${JSON.stringify(allowedPool)}.
+Prefer these pantry items: ${JSON.stringify(available)}.
+Return JSON with keys breakfast, lunch and dinner, each an array of options shaped like
+{"name":"dish","description":"short description","prepTime":"20 minutes","servings":1,
+"ingredients":[{"name":"ingredient","quantity":"60 g","state":"raw"}]}.
+Include all ingredients with measured quantities. Use [] if impossible.`, 1, 1800);
+      } catch (error) {
+        console.warn("Using local meal options:", error.message);
+      }
+      generatedBy = process.env.OPENROUTER_API_KEY ? "local-fallback" : "local-no-api-key";
+      days = Array.from({ length: Number(duration) }, (_, i) => ({ day: i + 1 }));
+      const pantry = new Set(available.map(normalizeIngredientName));
+      for (const type of types) {
+        const ai = Array.isArray(suggestions?.[type]) ? suggestions[type].filter(validOption) : [];
+        if (ai.length) generatedBy = "openrouter";
+        const local = buildLocalOptions(allowedPool, type, diet).filter(validOption);
+        // Prefer recipes using what the user already has, even in recommended mode.
+        const score = option => {
+          const names = option.ingredients.map(i => normalizeIngredientName(i.name));
+          const matches = names.filter(name => pantry.has(name)).length;
+          const protein = names.some(name => /dal|paneer|egg|chicken|tofu|besan/.test(name));
+          if (goal === "muscle-gain" && protein) return matches + 2;
+          if (goal === "weight-gain" || goal === "weight-loss") {
+            const estimate = estimateRecipeNutrition(option.ingredients, 1);
+            if (estimate.status === "estimated") {
+              return matches + (goal === "weight-gain" ? 1 : -1) * estimate.calories / 500;
             }
           }
-        });
-        await Promise.all(workers);
-
-        const generatedDays = resultsByDay.map((categoryResults, index) => {
-          const day = { day: index + 1 };
-          mealTypes.forEach((type) => {
-            const options = categoryResults[type];
-            day[type + "Options"] = options;
-            day[type] = options[0]?.name || "";
-            day[type + "Ingredients"] = options[0]?.ingredients || [];
+          return matches;
+        };
+        const ranked = local.map(option => ({ option, score: score(option) }))
+          .sort((a, b) => b.score - a.score);
+        const candidates = [...ai, ...ranked.map(entry => entry.option)];
+        const unique = new Map();
+        for (const option of candidates) {
+          const key = option.name.trim().toLowerCase();
+          if (!unique.has(key)) unique.set(key, option);
+        }
+        const choices = [...unique.values()];
+        if (choices.length < 3) {
+          return res.status(422).json({
+            success: false,
+            message: `For three ${type} choices, add more ingredients such as rice, potato, tomato and onion, or use Available + Recommended Ingredients.`,
           });
-          return day;
-        });
-        generatedMeals = { days: generatedDays };
-      } catch (aiError) {
-        aiErrorMessage = aiError?.message || "Unknown OpenRouter error";
-        console.error("AI meal generation failed:", aiErrorMessage);
-        generatedMeals = null;
-      }
-
-      if (!generatedMeals) {
-        // Keep meal planning usable when OpenRouter is slow, unavailable,
-        // rate-limited, or the API key is not configured. Local recipes are
-        // still validated against the same selected ingredient pool below.
-        generatedMeals = generateLocalMealPlan({ duration, diet, allowedPool });
-        generatedBy = process.env.OPENROUTER_API_KEY
-          ? "local-fallback"
-          : "local-no-api-key";
-        if (aiErrorMessage) {
-          console.warn("Using local meal fallback:", aiErrorMessage);
+        }
+        for (const day of days) {
+          const used = new Set(types.flatMap(key => (day[key + "Options"] || [])
+            .map(option => option.name.toLowerCase())));
+          const rotated = choices.map((_, offset) => choices[(day.day - 1 + offset) % choices.length]);
+          // Prefer different dishes across meals when the pantry permits it.
+          day[type + "Options"] = rotated.sort((a, b) =>
+            Number(used.has(a.name.toLowerCase())) - Number(used.has(b.name.toLowerCase()))
+          ).slice(0, 3);
+          day[type] = day[type + "Options"][0].name;
         }
       }
     }
 
-    const days = Array.isArray(generatedMeals.days) ? generatedMeals.days : [];
-
-    if (days.length !== Number(duration) || days.some((day, index) => Number(day?.day) !== index + 1)) {
-      return res.status(422).json({
-        success: false,
-        message: "Meal plan response does not contain the correct number of ordered days. Please generate it again.",
-      });
-    }
-
-    // Validate ingredients BEFORE selecting the best three options. This prevents
-    // invalid AI candidates from occupying slots and hiding otherwise valid recipes.
-    const allowedIngredientNames = new Set(
-      allowedPool.map((item) => normalizeIngredientName(item))
-    );
-
-    days.forEach((day) => {
-      ["breakfast", "lunch", "dinner"].forEach((type) => {
-        // Duplicate recipe names are checked within this meal category only.
-        // A breakfast alternative must not consume an available lunch/dinner slot.
-        const usedNames = new Set();
-        const original = Array.isArray(day[type + "Options"])
-          ? day[type + "Options"]
-          : [];
-        const preferred = original.find((item) => item?.name === day[type]);
-        const ordered = preferred
-          ? [preferred, ...original.filter((item) => item !== preferred)]
-          : original;
-
-        const validOptions = [];
-        ordered.forEach((option) => {
-          if (!option?.name || !Array.isArray(option.ingredients) || !option.ingredients.length) {
-            return;
-          }
-
-          const optionIngredients = option.ingredients.map((item) =>
-            normalizeIngredientName(typeof item === "string" ? item : item?.name)
-          );
-          const allIngredientsAvailable = optionIngredients.every(
-            (name) => name && allowedIngredientNames.has(name)
-          );
-          // Reject AI candidates with missing quantities for calorie-bearing
-          // ingredients; otherwise nutrition can collapse to tiny, misleading totals.
-          const quantitiesUsable = option.ingredients.every((item) => {
-            const parsed = parseIngredient(item);
-            if (!parsed || !parsed.error) return true;
-            const ingredientName = normalizeIngredientName(
-              typeof item === "string" ? item : item?.name
-            );
-            return ingredientName === "water";
-          });
-          const optionText = `${option.name} ${option.ingredients
-            .map((item) => typeof item === "string" ? item : item?.name || "")
-            .join(" ")} `;
-          const forbidden = DIET_FORBIDDEN[diet];
-          const violatesDiet = forbidden ? forbidden.test(optionText) : false;
-          const nameKey = String(option.name).trim().toLowerCase();
-
-          if (
-            !allIngredientsAvailable ||
-            !quantitiesUsable ||
-            violatesDiet ||
-            usedNames.has(nameKey) ||
-            validOptions.length >= 3
-          ) {
-            return;
-          }
-
-          validOptions.push(option);
-          usedNames.add(nameKey);
-        });
-
-        // Complete short AI option lists with pantry-only local choices.
-        // This also recovers when every AI candidate fails strict validation.
-        // These options are built exclusively from allowedPool.
-        if (validOptions.length < 3 && generatedBy === "openrouter") {
-          const pantryFallback = buildLocalOptions(allowedPool, type, day.day, diet);
-          pantryFallback.forEach((option) => {
-            const key = String(option.name).trim().toLowerCase();
-            if (!usedNames.has(key) && validOptions.length < 3) {
-              validOptions.push(option);
-              usedNames.add(key);
-            }
-          });
-          if (validOptions.length) {
-            console.warn(`AI options for ${type} on day ${day.day}: completed to three choices with pantry-only options where needed.`);
-          }
-        }
-
-        day[type + "Options"] = validOptions;
-        if (validOptions[0]) {
-          day[type] = validOptions[0].name;
-          day[type + "Ingredients"] = validOptions[0].ingredients;
-        }
-      });
-    });
-
-    // Keep legacy selected-meal fields in sync with the first valid option.
-    // If fewer than three candidates pass strict pantry validation, show only
-    // those valid candidates; never pad the list with recipes needing other items.
-    days.forEach((day) => {
-      ["breakfast", "lunch", "dinner"].forEach((type) => {
-        const options = Array.isArray(day[type + "Options"])
-          ? day[type + "Options"]
-          : [];
-        if (options.length) {
-          const selected = options.find((item) => item.name === day[type]) || options[0];
-          day[type] = selected.name;
-          day[type + "Ingredients"] = selected.ingredients;
-        }
-      });
-    });
-
-    if (days.some((day) => ["breakfast", "lunch", "dinner"].some((type) => {
-      const options = day[type + "Options"] || [];
-      return options.length < 1;
-    }))) {
-      return res.status(422).json({
-        success: false,
-        message: "MealMate could not find a complete recipe for every meal using only your selected ingredients. Select more ingredients or switch to Available + Recommended Ingredients.",
-      });
-    }
-
-    if (!days.length) {
-      return res.status(422).json({
-        success: false,
-        message: "Meal plan generation returned no valid days. Please try again.",
-      });
-    }
-
-    if (days.some((day) => mealViolatesDiet(day, diet))) {
-      return res.status(422).json({
-        success: false,
-        message: `The generated meal plan does not match the selected ${diet} diet. Please generate the plan again.`,
-      });
-    }
-
-    // Calculate nutrition as part of generation, before preview or persistence.
-    // Every alternative gets an immediate local estimate; the default selected
-    // meal also receives USDA enrichment when a configured API key is available.
-    const selectedNutritionJobs = [];
+    // Validate the exact selection again on save, without calling the provider
+    // or silently replacing a choice if the pantry changed after preview.
     for (const day of days) {
-      for (const type of ["breakfast", "lunch", "dinner"]) {
-        const options = Array.isArray(day[type + "Options"]) ? day[type + "Options"] : [];
-        for (const option of options) {
-          await attachMealNutrition(option, false);
+      for (const type of types) {
+        const options = day[type + "Options"];
+        if (!Array.isArray(options) || options.length !== 3 || !options.every(validOption) ||
+            new Set(options.map(o => o.name.trim().toLowerCase())).size !== 3 ||
+            !options.some(o => o.name === day[type])) {
+          return res.status(422).json({
+            success: false, message: "These choices are no longer valid. Check your ingredients and preview again.",
+          });
         }
-        const selected = options.find((option) => option.name === day[type]) || options[0];
-        if (selected) {
-          selectedNutritionJobs.push({ day, type, selected });
-          day[type] = selected.name;
-          day[type + "Ingredients"] = selected.ingredients || [];
-        }
+        day[type + "Ingredients"] = options.find(o => o.name === day[type]).ingredients;
+        // Keep preview and save independent of remote nutrition lookups.
+        for (const option of options) await attachMealNutrition(option, false);
       }
-    }
-    // USDA lookups run in small batches to avoid flooding the external API on
-    // 3- or 7-day plans. Local estimates are already attached to every option.
-    for (let index = 0; index < selectedNutritionJobs.length; index += 4) {
-      const batch = selectedNutritionJobs.slice(index, index + 4);
-      await Promise.all(batch.map(({ selected }) => attachMealNutrition(selected, true)));
     }
 
     if (req.body.previewOnly === true) {
