@@ -38,6 +38,7 @@ function isPlanMealEditable(mealPlan, dayNumber, mealType, now = new Date()) {
   return startHour !== undefined && now.getHours() < startHour;
 }
 
+const { dishKey, distributeChoices } = require("../services/mealPlan/varietyService");
 const { buildLocalOptions } = require("../services/mealPlan/localFallbackService");
 
 
@@ -152,6 +153,7 @@ Include all ingredients with measured quantities. Use [] if impossible.`, 1, 180
       }
       generatedBy = process.env.OPENROUTER_API_KEY ? "local-fallback" : "local-no-api-key";
       days = Array.from({ length: Number(duration) }, (_, i) => ({ day: i + 1 }));
+      const menus = {};
       const pantry = new Set(available.map(normalizeIngredientName));
       for (const type of types) {
         const ai = Array.isArray(suggestions?.[type]) ? suggestions[type].filter(validOption) : [];
@@ -176,7 +178,7 @@ Include all ingredients with measured quantities. Use [] if impossible.`, 1, 180
         const candidates = [...ai, ...ranked.map(entry => entry.option)];
         const unique = new Map();
         for (const option of candidates) {
-          const key = option.name.trim().toLowerCase();
+          const key = dishKey(option);
           if (!unique.has(key)) unique.set(key, option);
         }
         const choices = [...unique.values()];
@@ -186,17 +188,9 @@ Include all ingredients with measured quantities. Use [] if impossible.`, 1, 180
             message: `For three ${type} choices, add more ingredients such as rice, potato, tomato and onion, or use Available + Recommended Ingredients.`,
           });
         }
-        for (const day of days) {
-          const used = new Set(types.flatMap(key => (day[key + "Options"] || [])
-            .map(option => option.name.toLowerCase())));
-          const rotated = choices.map((_, offset) => choices[(day.day - 1 + offset) % choices.length]);
-          // Prefer different dishes across meals when the pantry permits it.
-          day[type + "Options"] = rotated.sort((a, b) =>
-            Number(used.has(a.name.toLowerCase())) - Number(used.has(b.name.toLowerCase()))
-          ).slice(0, 3);
-          day[type] = day[type + "Options"][0].name;
-        }
+        menus[type] = choices;
       }
+      distributeChoices(days, menus);
     }
 
     // Validate the exact selection again on save, without calling the provider

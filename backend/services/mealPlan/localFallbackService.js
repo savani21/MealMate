@@ -1,3 +1,4 @@
+const { pantryOptions } = require("./pantryRecipes");
 const { normalizeIngredientName } = require("../../utils/ingredientMatcher");
 const { DIET_FORBIDDEN } = require("./validationService");
 
@@ -99,7 +100,7 @@ function buildLocalOptions(pool, type, diet) {
     aliases.some((alias) => key === normalizeIngredientName(alias) ||
       (alias === "dal" && key.endsWith(" dal")))
   );
-  const options = [];
+  const options = pantryOptions(type, selected);
   for (const recipe of recipes[type]) {
     const required = recipe.required.map(match);
     if (required.includes(undefined) || DIET_FORBIDDEN[diet]?.test(recipe.name)) continue;

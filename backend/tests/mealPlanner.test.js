@@ -115,3 +115,39 @@ test("expired ingredients are excluded and non-JSON provider failures recover", 
   assert.equal(data.generatedBy, "local-fallback");
   assert.ok(!JSON.stringify(data.days).toLowerCase().includes("paneer"));
 });
+
+const sixItems = "capsicum, carrot, onion, rice, salt, toor dal";
+const { dishKey, distributeChoices } = require("../services/mealPlan/varietyService");
+
+test("three days with the six-item pantry use 27 different dishes for every goal", async () => {
+  for (const goal of ["weight-loss", "weight-gain", "muscle-gain", "healthy-eating", "maintenance"]) {
+    const { code, data } = await request({ goal, duration: 3, availableIngredients: sixItems });
+    assert.equal(code, 200);
+    const options = data.days.flatMap(day => types.flatMap(type => day[type + "Options"]));
+    assert.equal(new Set(options.map(dishKey)).size, 27);
+    for (const option of options) {
+      assert.ok(option.nutrition.calories > 0);
+      for (const item of option.ingredients) assert.ok(sixItems.split(", ").includes(item.name));
+    }
+  }
+});
+
+test("a week with a limited pantry keeps three per meal and nine distinct dishes each day", async () => {
+  const { code, data } = await request({ duration: 7, diet: "vegan", availableIngredients: sixItems });
+  assert.equal(code, 200);
+  for (const day of data.days) {
+    const choices = types.flatMap(type => day[type + "Options"]);
+    assert.equal(new Set(choices.map(dishKey)).size, 9);
+  }
+});
+
+test("a shared dish is left for the category that has no alternative", () => {
+  const days = [{ day: 1 }];
+  const dishes = names => names.map(name => ({ name }));
+  distributeChoices(days, {
+    breakfast: dishes(["Paneer Bhurji", "Poha", "Upma", "Chilla"]),
+    dinner: dishes(["Paneer Bhurji", "Pulao", "Dal"]),
+  });
+  assert.deepEqual(days[0].breakfastOptions.map(o => o.name).sort(), ["Chilla", "Poha", "Upma"]);
+  assert.ok(days[0].dinnerOptions.some(option => option.name === "Paneer Bhurji"));
+});
