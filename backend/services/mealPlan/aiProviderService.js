@@ -18,10 +18,10 @@ async function generateWithOpenRouter(prompt, duration = 1, maxTokensOverride = 
     !configuredModel || legacyFreeModels.has(configuredModel)
       ? "openrouter/free"
       : configuredModel;
-  const timeoutMs = Math.max(
-    75000,
-    Number(process.env.OPENROUTER_TIMEOUT_MS) || 75000
-  );
+  // Cap the whole preview's single provider call, including older 75s configs.
+  const timeoutMs = Math.min(3500, Math.max(1,
+    Math.floor(Number(process.env.OPENROUTER_TIMEOUT_MS) || 3500)
+  ));
   const dayCount = Math.max(1, Math.min(7, Number(duration) || 1));
   // Three candidates for breakfast, lunch and dinner produce a sizeable JSON
   // response. A fixed 3,500-token budget truncates even short plans, while
