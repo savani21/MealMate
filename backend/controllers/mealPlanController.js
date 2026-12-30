@@ -39,6 +39,7 @@ function isPlanMealEditable(mealPlan, dayNumber, mealType, now = new Date()) {
 }
 
 const { dishKey, distributeChoices } = require("../services/mealPlan/varietyService");
+const { localInstructions, validInstructions } = require("../services/mealPlan/plannedRecipe");
 const { buildLocalOptions } = require("../services/mealPlan/localFallbackService");
 
 
@@ -111,7 +112,9 @@ exports.createMealPlan = async (req, res) => {
     const savingSelection = selected !== undefined;
     const allowedNames = new Set(allowedPool.map(normalizeIngredientName));
     const validOption = (option) => {
-      if (typeof option?.name !== "string" || !option.name.trim() ||
+      if (!validInstructions(option?.instructions) ||
+          DIET_FORBIDDEN[diet]?.test(option.instructions.join(" ")) ||
+          typeof option?.name !== "string" || !option.name.trim() ||
           (option.prepTime != null && typeof option.prepTime !== "string") ||
           (option.description != null && typeof option.description !== "string") ||
           DIET_FORBIDDEN[diet]?.test(option.name) ||
@@ -146,7 +149,10 @@ Use only these exact ingredient names: ${JSON.stringify(allowedPool)}.
 Prefer these pantry items: ${JSON.stringify(available)}.
 Return JSON with keys breakfast, lunch and dinner, each an array of options shaped like
 {"name":"dish","description":"short description","prepTime":"20 minutes","servings":1,
-"ingredients":[{"name":"ingredient","quantity":"60 g","state":"raw"}]}.
+"ingredients":[{"name":"ingredient","quantity":"60 g","state":"raw"}],
+"instructions":["First preparation step","Next cooking step","How to finish the dish"]}.
+Write 3 to 5 short, specific cooking steps for that exact dish using only its listed ingredients and water.
+All quantities are for one serving.
 Include all ingredients with measured quantities. Use [] if impossible.`, 1, 1800);
       } catch (error) {
         console.warn("Using local meal options:", error.message);
@@ -156,9 +162,11 @@ Include all ingredients with measured quantities. Use [] if impossible.`, 1, 180
       const menus = {};
       const pantry = new Set(available.map(normalizeIngredientName));
       for (const type of types) {
-        const ai = Array.isArray(suggestions?.[type]) ? suggestions[type].filter(validOption) : [];
+        const ai = Array.isArray(suggestions?.[type]) ? suggestions[type].filter(validOption).map(option => ({ ...option, servings: 1 })) : [];
         if (ai.length) generatedBy = "openrouter";
-        const local = buildLocalOptions(allowedPool, type, diet).filter(validOption);
+        const local = buildLocalOptions(allowedPool, type, diet)
+          .map(option => ({ ...option, instructions: localInstructions(option) }))
+          .filter(validOption);
         // Prefer recipes using what the user already has, even in recommended mode.
         const score = option => {
           const names = option.ingredients.map(i => normalizeIngredientName(i.name));
@@ -392,6 +400,7 @@ exports.updateMealSelection = async (req, res) => {
       selected = {
         name: recipe.name,
         description: recipe.description || "Selected from MealMate recipes",
+        instructions: recipe.instructions || [],
         prepTime: recipe.prepTime || "",
         ingredients: (recipe.ingredients || []).map((name) => ({ name, quantity: "as needed" })),
         servings: Number(recipe.servings) || 1,

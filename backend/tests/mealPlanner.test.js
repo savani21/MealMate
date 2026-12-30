@@ -39,6 +39,7 @@ for (const duration of [1, 3, 7]) {
       assert.equal(new Set(options.map(o => o.name)).size, 3);
       for (const option of options) {
         assert.ok(option.nutrition.calories > 0);
+        assert.ok(option.instructions.length > 0);
         for (const item of option.ingredients) {
           assert.ok(ingredients.split(", ").includes(item.name));
           assert.match(item.quantity, /^\d+ g$/);
@@ -65,13 +66,14 @@ test("provider timeout is bounded to one request for seven days", async t => {
 
 test("partial AI output is validated and filled from approved ingredients", async t => {
   process.env.OPENROUTER_API_KEY = "mock";
-  const dish = name => ({ name: name + " dish", ingredients: [{ name, quantity: "60 g" }] });
-  const content = JSON.stringify({ lunch: [dish("rice"), dish("broccoli"), null], dinner: {} });
+  const dish = name => ({ name: name + " dish", instructions: ["Rinse the grain.", "Steam until tender.", "Serve warm."], ingredients: [{ name, quantity: "60 g" }] });
+  const content = JSON.stringify({ lunch: [dish("rice"), dish("broccoli"), { ...dish("onion"), instructions: [] }, null], dinner: {} });
   t.mock.method(global, "fetch", async () => Response.json({ choices: [{ message: { content } }] }));
   const { data } = await request();
   assert.equal(data.days[0].lunch, "rice dish");
   assert.equal(data.days[0].lunchOptions.length, 3);
   assert.ok(!JSON.stringify(data).includes("broccoli"));
+  assert.ok(!JSON.stringify(data).includes("onion dish"));
 });
 
 test("sparse pantry gets guidance, recommended mode respects diet", async () => {
@@ -127,6 +129,7 @@ test("three days with the six-item pantry use 27 different dishes for every goal
     assert.equal(new Set(options.map(dishKey)).size, 27);
     for (const option of options) {
       assert.ok(option.nutrition.calories > 0);
+        assert.ok(option.instructions.length > 0);
       for (const item of option.ingredients) assert.ok(sixItems.split(", ").includes(item.name));
     }
   }
@@ -150,4 +153,58 @@ test("a shared dish is left for the category that has no alternative", () => {
   });
   assert.deepEqual(days[0].breakfastOptions.map(o => o.name).sort(), ["Chilla", "Poha", "Upma"]);
   assert.ok(days[0].dinnerOptions.some(option => option.name === "Paneer Bhurji"));
+});
+
+
+test("new AI dish survives preview, save and reopen without another provider call", async t => {
+  const { generateRecipe } = require("../controllers/user/aiController");
+  const planId = "507f1f77bcf86cd799439011";
+  const dish = {
+    name: "Carrot Rice Petal Cakes", prepTime: "30 minutes",
+    ingredients: [{ name: "rice", quantity: "72 g" }, { name: "carrot", quantity: "43 g" }],
+    instructions: ["Steam the rice until soft.", "Mix with grated carrot and shape into petals.", "Bake until firm."],
+  };
+  process.env.OPENROUTER_API_KEY = "mock";
+  const provider = t.mock.method(global, "fetch", async () => Response.json({
+    choices: [{ message: { content: JSON.stringify({ lunch: [dish] }) } }]
+  }));
+  const { data } = await request();
+  const days = JSON.parse(JSON.stringify(data.days));
+  assert.equal(days[0].lunch, dish.name);
+  provider.mock.mockImplementation(async () => { throw Error("AI offline"); });
+  t.mock.method(MealPlan, "create", async doc => ({ ...doc, _id: planId }));
+  t.mock.method(Recipe, "find", () => ({ lean: async () => [] }));
+  t.mock.method(Grocery, "findOne", async () => null);
+  t.mock.method(Grocery, "findOneAndUpdate", async () => ({}));
+  const saved = await request({ previewOnly: false, selectedDays: days });
+  assert.equal(saved.code, 201);
+  const plan = JSON.parse(JSON.stringify(saved.data.mealPlan));
+  t.mock.method(MealPlan, "findOne", filter => ({
+    lean: async () => filter._id === planId && filter.user === "demo" ? plan : null
+  }));
+  let stored;
+  t.mock.method(Recipe, "findOne", filter => ({ lean: async () =>
+    stored && JSON.stringify(filter.instructions) === JSON.stringify(stored.instructions) ? stored : null }));
+  t.mock.method(Recipe, "create", async fields => {
+    const doc = new Recipe({ ...fields, createdBy: planId });
+    await doc.validate();
+    stored = doc.toObject();
+    return stored;
+  });
+  async function open(user = "demo", mealName = dish.name) {
+    const res = { status(code) { this.code = code; return this; }, json(data) { this.data = data; } };
+    await generateRecipe({ user: { id: user }, body: {
+      planId, day: "1", mealType: "lunch", mealName, ingredients: "unrelated input"
+    } }, res);
+    return res;
+  }
+  assert.equal((await open("someone else")).code, 404);
+  assert.equal((await open("demo", "Old selection")).code, 409);
+  const result = await open();
+  assert.equal(result.code, 201);
+  assert.equal(result.data.recipe.name, dish.name);
+  assert.deepEqual(result.data.recipe.ingredients, ["72 g rice", "43 g carrot"]);
+  assert.deepEqual(result.data.recipe.instructions, dish.instructions);
+  assert.equal((await open()).data.reused, true);
+  assert.equal(provider.mock.callCount(), 1);
 });
