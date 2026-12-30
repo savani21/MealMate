@@ -66,7 +66,6 @@ export default function Recipes() {
   const mealName = params.get("meal") || "";
   const mealDay = params.get("day") || "";
   const mealType = (params.get("mealType") || "").trim().toLowerCase();
-  const validMealTypes = ["breakfast", "lunch", "dinner"];
   const initialIngredients = [...new Map(
     (params.get("ingredients") || "")
       .split(",")
@@ -150,22 +149,11 @@ export default function Recipes() {
       });
       const data = await response.json();
       if (!response.ok) { alert(data.message || "Failed to generate recipe"); return; }
-      let mealLinkWarning = "";
-      if (returnToMealPlan && planId && mealDay) {
-        try {
-          if (!validMealTypes.includes(mealType)) throw new Error("The meal type is missing from this meal-plan link. Return to your meal plan and try again.");
-          if (!token) throw new Error("Your login session is missing. Please sign in again.");
-          const saveResponse = await fetch(`/api/meal-plans/${planId}/selection`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ day: mealDay, mealType, recipeId: data.recipe._id }),
-          });
-          const saveData = await saveResponse.json();
-          if (!saveResponse.ok) throw new Error(saveData.message || `Meal link failed (HTTP ${saveResponse.status}).`);
-        } catch (linkError) {
-          console.error("Recipe generated, but linking it to the meal failed:", linkError);
-          mealLinkWarning = linkError.message;
-        }
+      // Opening a recipe must never replace a saved option or its measured ingredients.
+      const dishKey = value => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (dishKey(mealName) && dishKey(data.recipe?.name) !== dishKey(mealName)) {
+        alert("The returned recipe did not match " + mealName + ". Your meal plan is unchanged.");
+        return;
       }
       setShowGenerator(false);
       setRecipes((prev) => [data.recipe, ...prev]);
@@ -173,7 +161,6 @@ export default function Recipes() {
         return: returnToMealPlan ? "meal-plan" : returnToPlanner ? "meal-planner" : "recipes",
         planId, meal: mealName, day: mealDay, mealType, available, recommended, mode,
       });
-      if (mealLinkWarning) alert(`Recipe generated successfully, but it could not be linked to this meal: ${mealLinkWarning}`);
       setLocation(`/recipes/${data.recipe._id}?${query.toString()}`);
     } catch (error) {
       console.error("Recipe generation failed:", error);

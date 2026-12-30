@@ -65,7 +65,6 @@ export default function MealPlanDetails() {
     ?.toString()
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, "")
     .replace(/\s+/g, " ");
 
   const findRecipe = (mealName) => {
@@ -131,6 +130,7 @@ export default function MealPlanDetails() {
       meal: mealName,
       ingredients: ingredientText,
       return: "meal-plan",
+      diet: plan.diet || "Any",
       planId: plan._id,
       day: String(dayPlan.day),
       mealType,
@@ -161,6 +161,7 @@ export default function MealPlanDetails() {
       meal: selectedMealName,
       ingredients: ingredientText,
       return: "meal-plan",
+      diet: plan.diet || "Any",
       planId: plan._id,
       day: selectedDayPlan.day,
       mealType: selectedMealType,
