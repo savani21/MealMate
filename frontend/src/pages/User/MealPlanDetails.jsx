@@ -67,13 +67,21 @@ export default function MealPlanDetails() {
     .toLowerCase()
     .replace(/\s+/g, " ");
 
-  const findRecipe = (mealName) => {
-    const normalizedMeal = normalizeRecipeName(mealName);
-    if (!normalizedMeal) return null;
-    return recipes.find((recipe) => normalizeRecipeName(recipe.name) === normalizedMeal);
+  const findRecipe = (dayPlan, type) => {
+    const name = dayPlan?.[type];
+    if (!name) return null;
+    const option = dayPlan[type + "Options"]?.find(item => item.name === name);
+    return recipes.find(recipe => {
+      if (normalizeRecipeName(recipe.name) !== normalizeRecipeName(name)) return false;
+      if (!option?.instructions?.length) return true;
+      const ingredients = option.ingredients.map(item => item.quantity + " " + item.name);
+      return JSON.stringify(recipe.ingredients) === JSON.stringify(ingredients) &&
+        JSON.stringify(recipe.instructions) === JSON.stringify(option.instructions) &&
+        recipe.diet === plan.diet && recipe.category === type;
+    });
   };
 
-  const selectedRecipe = findRecipe(selectedMealName);
+  const selectedRecipe = findRecipe(selectedDayPlan, selectedMealType);
 
   // Meal slots use local time. Once a meal's scheduled start has passed,
   // that meal is locked even if other meals later today are still editable.
@@ -114,7 +122,7 @@ export default function MealPlanDetails() {
   const openOrGenerateRecipe = (dayPlan, mealType) => {
     const mealName = dayPlan?.[mealType] || "";
     if (!mealName) { alert("This meal is not available."); return; }
-    const existing = findRecipe(mealName);
+    const existing = findRecipe(dayPlan, mealType);
     if (existing) {
       setLocation(`/recipes/${existing._id}?return=meal-plan&planId=${plan._id}&day=${dayPlan.day}&mealType=${mealType}`);
       return;
@@ -127,6 +135,7 @@ export default function MealPlanDetails() {
     if (!ingredientText) { alert("No ingredients were saved for this selected meal."); return; }
     const query = new URLSearchParams({
       generate: "1",
+      savedSteps: dayPlan[mealType + "Options"]?.some(item => item.name === mealName && item.instructions?.length) ? "1" : "0",
       meal: mealName,
       ingredients: ingredientText,
       return: "meal-plan",
@@ -140,33 +149,7 @@ export default function MealPlanDetails() {
 
   const generateRecipe = () => {
     if (!selectedMealName || !selectedDayPlan) { alert("Please select a day and meal first."); return; }
-    // Use only the ingredients belonging to the selected meal, never the whole pantry/plan list.
-    const selectedIngredients = selectedDayPlan[selectedMealType + "Ingredients"] || [];
-    // Recipe generation needs ingredient names, not quantity hints such as "as needed".
-    // Normalize prefixes and remove duplicates (including case-only duplicates).
-    const ingredientNames = selectedIngredients
-      .map((item) => {
-        const rawName = typeof item === "string" ? item : item?.name;
-        return String(rawName || "")
-          .replace(/^\s*as\s+needed\s*[:,-]?\s*/i, "")
-          .trim();
-      })
-      .filter(Boolean);
-    const ingredientText = [...new Map(
-      ingredientNames.map((name) => [name.toLowerCase(), name])
-    ).values()].join(", ");
-    if (!ingredientText) { alert("No ingredients were saved for this selected meal."); return; }
-    const query = new URLSearchParams({
-      generate: "1",
-      meal: selectedMealName,
-      ingredients: ingredientText,
-      return: "meal-plan",
-      diet: plan.diet || "Any",
-      planId: plan._id,
-      day: selectedDayPlan.day,
-      mealType: selectedMealType,
-    });
-    setLocation(`/recipes?${query.toString()}`);
+    openOrGenerateRecipe(selectedDayPlan, selectedMealType);
   };
 
   const openExistingRecipe = () => {
