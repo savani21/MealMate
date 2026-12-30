@@ -1,3 +1,5 @@
+const { plannedRecipe, dishKey } = require("../../services/mealPlan/plannedRecipe");
+const { DIET_FORBIDDEN } = require("../../services/mealPlan/validationService");
 const Recipe = require("../../models/user/Recipe");
 const { normalizeIngredientName } = require("../../utils/ingredientMatcher");
 const { buildCuratedFallback, curatedRecipeCount } = require("../../utils/curatedFallbackRecipes");
@@ -10,11 +12,10 @@ async function generateWithOpenRouter(messages, responseFormat) {
     throw new Error("OPENROUTER_API_KEY is missing or not configured");
   }
 
-  // Match the meal planner timeout: free models can take longer during busy periods.
-  const timeoutMs = Math.max(
-    75000,
-    Number(process.env.OPENROUTER_RECIPE_TIMEOUT_MS) || 75000
-  );
+  const configured = Number(process.env.OPENROUTER_RECIPE_TIMEOUT_MS) || 75000;
+  const timeoutMs = responseFormat
+    ? Math.max(250, Math.min(3500, Math.floor(configured)))
+    : Math.max(75000, configured);
   const startedAt = Date.now();
   let response;
   try {
@@ -115,20 +116,24 @@ function buildFallbackRecipe({ ingredients, diet, category, mealName }) {
 const generateRecipe = async (req, res) => {
   try {
     const { ingredients, diet = "Any", category = "Other", mealName = "" } = req.body;
-    if (!ingredients || !ingredients.trim()) return res.status(400).json({ message: "Ingredients are required" });
+    if (typeof mealName !== "string" || typeof ingredients !== "string" || !ingredients.trim()) return res.status(400).json({ message: "Ingredients are required" });
 
     const mealInstruction = mealName.trim()
-      ? `The recipe should be specifically suitable for this planned meal: ${mealName}.`
+      ? `Make exactly this dish and copy its name verbatim into the name field: ${mealName}. Never substitute a different dish.`
       : "Create a suitable recipe from the ingredients.";
 
-    const normalizedMealName = normalizeIngredientName(mealName);
+    const normalizedMealName = dishKey(mealName);
+    const forbidden = DIET_FORBIDDEN[dishKey(diet)];
+    const complete = recipe => [recipe?.ingredients, recipe?.instructions].every(list =>
+      Array.isArray(list) && list.length && list.every(item => typeof item === "string" && item.trim())
+    ) && !forbidden?.test([recipe.name, ...recipe.ingredients].join(" "));
     const generationInputIngredients = [...new Set(String(ingredients).split(",").map(normalizeIngredientName).filter(Boolean))].sort();
 
     // Reuse an existing AI recipe for this user when meal name and input ingredients match.
     if (normalizedMealName && generationInputIngredients.length) {
       const previousRecipes = await Recipe.find({ createdBy: req.user.id, source: "ai" }).sort({ createdAt: -1 }).lean();
       const existingRecipe = previousRecipes.find((recipe) => {
-        if (normalizeIngredientName(recipe.name) !== normalizedMealName) return false;
+        if (dishKey(recipe.name) !== normalizedMealName || !complete(recipe)) return false;
         const previousInputs = [...new Set((recipe.generationInputIngredients?.length ? recipe.generationInputIngredients : recipe.ingredients || []).map(normalizeIngredientName).filter(Boolean))].sort();
         return previousInputs.length === generationInputIngredients.length && previousInputs.every((item, index) => item === generationInputIngredients[index]);
       });
@@ -165,30 +170,42 @@ The slogan must be original, specific to this recipe, friendly and no more than 
 Do not invent medical claims. Keep the recipe realistic and easy to prepare.
 `;
 
-    let recipeData;
+    let recipeData = plannedRecipe({ ingredients, diet, category, mealName });
     let usedFallback = false;
-    try {
-      const raw = await generateWithOpenRouter([{ role: "user", content: prompt }], { type: "json_object" });
-      recipeData = JSON.parse(raw);
-      if (!recipeData || typeof recipeData !== "object" || !recipeData.name || !Array.isArray(recipeData.ingredients) || !Array.isArray(recipeData.instructions)) {
-        throw new Error("AI returned an incomplete recipe");
+    if (!recipeData) {
+      try {
+        const raw = await generateWithOpenRouter([{ role: "user", content: prompt }], { type: "json_object" });
+        recipeData = JSON.parse(raw);
+        if (normalizedMealName && dishKey(recipeData?.name) !== normalizedMealName) {
+          throw new Error("AI returned a different dish");
+        }
+        if (typeof recipeData?.name !== "string" || !recipeData.name.trim() || !complete(recipeData)) {
+          throw new Error("AI returned an incomplete recipe");
+        }
+      } catch (aiError) {
+        usedFallback = true;
+        console.warn("AI recipe generation unavailable; using curated local fallback:", aiError.message);
+        void createAdminAlert({ type: "ai-failure", severity: "warning", title: "AI recipe generation used fallback", message: String(aiError.message || "OpenRouter request failed").slice(0, 700), source: "OpenRouter recipe generation", dedupeKey: `ai-recipe-fallback:${Math.floor(Date.now() / 300000)}` }).catch(console.error);
+        if (normalizedMealName) {
+          return res.status(422).json({ message: "No exact recipe is available for " + mealName.trim() + " right now. Your meal plan is unchanged. Please retry." });
+        }
+        recipeData = buildCuratedFallback({ ingredients, diet, category, mealName });
+        if (!recipeData) {
+          console.warn(`No curated recipe matched the supplied ingredients and diet. Using safe basic fallback. Curated recipes available: ${curatedRecipeCount}.`);
+          recipeData = buildFallbackRecipe({ ingredients, diet, category, mealName });
+        }
       }
-    } catch (aiError) {
-      usedFallback = true;
-      console.warn("AI recipe generation unavailable; using curated local fallback:", aiError.message);
-      await createAdminAlert({ type: "ai-failure", severity: "warning", title: "AI recipe generation used fallback", message: String(aiError.message || "OpenRouter request failed").slice(0, 700), source: "OpenRouter recipe generation", dedupeKey: `ai-recipe-fallback:${Math.floor(Date.now() / 300000)}` });
-      recipeData = buildCuratedFallback({ ingredients, diet, category, mealName });
-      if (!recipeData) {
-        console.warn(`No curated recipe matched the supplied ingredients and diet. Using safe basic fallback. Curated recipes available: ${curatedRecipeCount}.`);
-        recipeData = buildFallbackRecipe({ ingredients, diet, category, mealName });
-      }
+    }
+    if (normalizedMealName) {
+      if (!complete(recipeData)) return res.status(422).json({ message: "This dish does not match your diet." });
+      recipeData.name = mealName.trim();
     }
 
     // Check the final AI title too, so generated variants cannot create duplicates.
-    const normalizedGeneratedName = normalizeIngredientName(recipeData.name);
-    const sameTitleRecipes = await Recipe.find({ createdBy: req.user.id, source: "ai" }).sort({ createdAt: -1 }).lean();
+    const normalizedGeneratedName = dishKey(recipeData.name);
+    const sameTitleRecipes = normalizedMealName ? [] : await Recipe.find({ createdBy: req.user.id, source: "ai" }).sort({ createdAt: -1 }).lean();
     const matchingGeneratedRecipe = sameTitleRecipes.find((recipe) => {
-      if (normalizeIngredientName(recipe.name) !== normalizedGeneratedName) return false;
+      if (dishKey(recipe.name) !== normalizedGeneratedName) return false;
       const previousInputs = [...new Set((recipe.generationInputIngredients || []).map(normalizeIngredientName).filter(Boolean))].sort();
       return previousInputs.length === generationInputIngredients.length && previousInputs.every((item, index) => item === generationInputIngredients[index]);
     });
