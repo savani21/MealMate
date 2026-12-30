@@ -1,4 +1,5 @@
-const { plannedRecipe, dishKey } = require("../../services/mealPlan/plannedRecipe");
+const MealPlan = require("../../models/MealPlan");
+const { plannedRecipe, dishKey, validInstructions } = require("../../services/mealPlan/plannedRecipe");
 const { DIET_FORBIDDEN } = require("../../services/mealPlan/validationService");
 const Recipe = require("../../models/user/Recipe");
 const { normalizeIngredientName } = require("../../utils/ingredientMatcher");
@@ -115,7 +116,30 @@ function buildFallbackRecipe({ ingredients, diet, category, mealName }) {
 }
 const generateRecipe = async (req, res) => {
   try {
-    const { ingredients, diet = "Any", category = "Other", mealName = "" } = req.body;
+    let { ingredients, diet = "Any", category = "Other", mealName = "" } = req.body;
+    const { planId, day, mealType } = req.body;
+    let savedOption;
+    if (planId) {
+      if (typeof planId !== "string" || !/^[a-f0-9]{24}$/i.test(planId) ||
+          !["breakfast", "lunch", "dinner"].includes(mealType) || !Number.isInteger(Number(day))) {
+        return res.status(400).json({ message: "Please reopen this meal from your plan." });
+      }
+      const plan = await MealPlan.findOne({ _id: planId, user: req.user.id }).lean();
+      if (!plan) return res.status(404).json({ message: "Meal plan not found." });
+      const entry = plan.meals.find(item => Number(item.day) === Number(day));
+      if (!entry || !entry[mealType] || entry[mealType] !== mealName) {
+        return res.status(409).json({ message: "This meal has changed. Reopen the plan to see your current choice." });
+      }
+      const option = entry[mealType + "Options"]?.find(item => item.name === mealName);
+      // Older plans without stored steps keep their existing exact-name generator.
+      if (validInstructions(option?.instructions) && option.ingredients?.length &&
+          option.ingredients.every(item => item.name && item.quantity && item.quantity !== "as needed")) {
+        savedOption = option;
+        ingredients = option.ingredients.map(item => item.name).join(", ");
+        diet = plan.diet;
+        category = mealType;
+      }
+    }
     if (typeof mealName !== "string" || typeof ingredients !== "string" || !ingredients.trim()) return res.status(400).json({ message: "Ingredients are required" });
 
     const mealInstruction = mealName.trim()
@@ -128,6 +152,24 @@ const generateRecipe = async (req, res) => {
       Array.isArray(list) && list.length && list.every(item => typeof item === "string" && item.trim())
     ) && !forbidden?.test([recipe.name, ...recipe.ingredients].join(" "));
     const generationInputIngredients = [...new Set(String(ingredients).split(",").map(normalizeIngredientName).filter(Boolean))].sort();
+
+    if (savedOption) {
+      const fields = {
+        name: savedOption.name, diet, category, createdBy: req.user.id, source: "ai",
+        instructions: savedOption.instructions,
+        ingredients: savedOption.ingredients.map(item => item.quantity + " " + item.name),
+        prepTime: savedOption.prepTime || "", servings: 1,
+      };
+      // Match the full recipe, including amounts. A title alone is ambiguous.
+      const existing = await Recipe.findOne(fields).lean();
+      if (existing) return res.status(200).json({ recipe: existing, reused: true, usedFallback: false });
+      const recipe = await Recipe.create({
+        ...fields, description: savedOption.description || "",
+        nutrition: savedOption.nutrition || estimateRecipeNutrition(savedOption.ingredients, 1),
+        generationMealName: normalizedMealName, generationInputIngredients,
+      });
+      return res.status(201).json({ message: "Recipe ready from your meal plan.", recipe, usedFallback: false });
+    }
 
     // Reuse an existing AI recipe for this user when meal name and input ingredients match.
     if (normalizedMealName && generationInputIngredients.length) {
