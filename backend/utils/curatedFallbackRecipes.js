@@ -70,7 +70,9 @@ function buildCuratedFallback({ ingredients, diet = "Any", category = "Other", m
       return bCategory - aCategory || b.score - a.score || b.matchedKeys.length - a.matchedKeys.length;
     });
 
-  const selected = candidates[0]?.recipe;
+  const selected = mealName.trim()
+    ? recipes.find(recipe => recipe.name.toLowerCase() === mealName.trim().toLowerCase() && matchesDiet(recipe, diet))
+    : candidates[0]?.recipe;
   if (!selected) return null;
 
   return {
